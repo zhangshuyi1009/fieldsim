@@ -173,6 +173,27 @@ namespace FieldSim
                 return TryWriteBits(point.Area, point.Address, point.Bit, new[] { value != 0 });
             return TryWrite(point.Area, point.Address, new[] { value });
         }
+        internal string DescribeGap(string area,int start,int count)
+        {
+            string label=area=="HRF"?"HR":area;
+            lock(gate)
+            {
+                Dictionary<int,ushort> data;
+                memory.TryGetValue(area,out data);
+                for(int address=start;address<start+count;address++)
+                {
+                    if(address>65535) return "请求越过地址上限 65535。请缩短读取或写入的范围。";
+                    if(data!=null && data.ContainsKey(address)) continue;
+                    string reason=data==null?"设备未配置 "+label+" 区。":"";
+                    int referenceBase=area=="HR"?40001:area=="IR"?30001:area=="DI"?10001:0;
+                    string hint="";
+                    if(referenceBase>0 && data!=null && data.ContainsKey(referenceBase+address))
+                        hint=" 设备已配置 "+label+" "+(referenceBase+address)+"，可能填入了五位寄存器编号。若它代表本次请求的点，请在 FieldSim 将地址改为 "+address+"。";
+                    return reason+"首个未配置地址为 "+label+" "+address+"。"+hint+" 请核对存储区和起始偏移；批量请求覆盖的每个地址都需要配置。";
+                }
+                return "请核对请求的区域、起始地址和数量。";
+            }
+        }
         bool Resolve(string area, int start, int count, out Dictionary<int, ushort> data)
         {
             if (!memory.TryGetValue(area, out data) || start < 0 || count < 1 || count > 65536 - start) return false;

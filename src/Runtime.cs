@@ -13,17 +13,22 @@ namespace FieldSim
         internal DateTime Time;
         internal string Device, Kind, Message;
         internal long Sequence;
+        internal string FullText { get { return Time.ToString("yyyy-MM-dd HH:mm:ss.fff")+" · "+Device+" · "+Kind+"\r\n"+Message; } }
     }
     internal sealed class EventLog
     {
         readonly Queue<LogEntry> entries = new Queue<LogEntry>();
         long sequence;
+        LogEntry lastError;
+        internal LogEntry LastError { get { lock(entries) return lastError; } }
         internal long Version { get { lock (entries) return sequence; } }
         internal void Add(string device, string kind, string message)
         {
             lock (entries)
             {
-                entries.Enqueue(new LogEntry { Time = DateTime.Now, Device = device, Kind = kind, Message = message, Sequence = ++sequence });
+                var entry=new LogEntry { Time = DateTime.Now, Device = device, Kind = kind, Message = message, Sequence = ++sequence };
+                entries.Enqueue(entry);
+                if(kind=="异常") lastError=entry;
                 if (entries.Count > 500) entries.Dequeue();
             }
         }
@@ -128,17 +133,19 @@ namespace FieldSim
             {
                 client.NoDelay = true; client.SendTimeout = 10000;
                 remote = client.Client.RemoteEndPoint.ToString();
+                string context="客户端 "+remote+" → 设备 "+client.Client.LocalEndPoint;
                 journal.Add(Config.Name, "连接", remote + " 已连接");
                 using (var stream = client.GetStream())
                 {
                     Action<string> trace = delegate(string msg) { journal.Add(Config.Name, "通信", msg); };
-                    if (Config.Protocol == "Modbus TCP") ModbusProtocol.Serve(stream, Config, Memory, trace);
-                    else FinsProtocol.Serve(stream, Config, Memory, trace);
+                    Action<string> error=delegate(string msg) { journal.Add(Config.Name,"异常",msg+"\r\n"+context); };
+                    if (Config.Protocol == "Modbus TCP") ModbusProtocol.Serve(stream, Config, Memory, trace,error);
+                    else FinsProtocol.Serve(stream, Config, Memory, trace,error);
                 }
             }
             catch (Exception ex)
             {
-                lock (gate) if (listener == server) journal.Add(Config.Name, "异常", remote + " · " + ex.Message);
+                lock (gate) if (listener == server) journal.Add(Config.Name, "异常", Config.Protocol+" · 客户端 "+remote+" · 监听 "+Config.BindIP+":"+Config.Port+"\r\n"+ex);
             }
             finally
             {

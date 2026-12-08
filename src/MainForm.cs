@@ -16,7 +16,10 @@ namespace FieldSim
         readonly Panel rail = new Panel(), desk = new Panel();
         readonly RailButton[] nav = { new RailButton("设备总览","devices"),new RailButton("数据监视","monitor"),new RailButton("通信日志","logs") };
         readonly Label heading=Palette.Label("",21,Palette.Ink,true), sub=Palette.Label("",10.5f,Palette.Muted);
-        readonly Label railFoot=Palette.Label("FieldSim    /    v1.2",10,Color.FromArgb(193,213,216));
+        readonly Label railFoot=Palette.Label("FieldSim    /    v1.3",10,Color.FromArgb(193,213,216));
+        readonly FlatAction lastFault=new FlatAction("查看最近错误",Color.FromArgb(255,234,224),Color.FromArgb(130,49,26),Color.Transparent,null);
+        readonly ToolTip errorTip=new ToolTip {AutoPopDelay=20000};
+        LogEntry shownError;
         readonly Panel[] pages = { new Panel(),new Panel(),new Panel() };
         readonly FlatAction create=Primary("添加设备","plus");
         readonly Metric[] metrics = { new Metric("设备总数","devices",Palette.Teal,Palette.Mint),
@@ -47,6 +50,8 @@ namespace FieldSim
             Size=new Size(Math.Min(Palette.Px(1190),work.Width),Math.Min(Palette.Px(770),work.Height));
             Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Sidebar();
+            rail.Controls.Add(lastFault); lastFault.Visible=false;
+            lastFault.Click+=delegate {ShowEvent(journal.LastError);};
             desk.BackColor=Palette.Paper; Controls.Add(desk);
             desk.Controls.AddRange(new Control[]{heading,sub,create});
             foreach(var p in pages) { p.BackColor=Palette.Paper; desk.Controls.Add(p); }
@@ -56,7 +61,7 @@ namespace FieldSim
             ready=true; Navigate(0); ReloadDevices(null);
             timer.Tick+=delegate { RefreshLive(); }; timer.Start();
             Resize+=delegate { Arrange(); }; Arrange();
-            FormClosed+=delegate { timer.Stop(); foreach(var h in hosts) h.Shutdown(); timer.Dispose(); };
+            FormClosed+=delegate { timer.Stop(); foreach(var h in hosts) h.Shutdown(); timer.Dispose(); errorTip.Dispose(); };
         }
         static FlatAction Primary(string s,string icon) { return new FlatAction(s,Palette.Teal,Color.White,Color.Transparent,icon); }
         static FlatAction Secondary(string s) { return new FlatAction(s,Color.White,Palette.Muted,Palette.Line,null); }
@@ -166,6 +171,11 @@ namespace FieldSim
             logs.Col("time","本机时间",125); logs.Col("dev","设备",110); logs.Col("kind","类型",55); logs.Col("msg","事件详情",280);
             logs.RowTemplate.Height=Palette.Px(40);
             logs.VirtualMode=true;
+            logs.CellDoubleClick+=delegate(object s,DataGridViewCellEventArgs e){if(e.RowIndex>=0 && e.RowIndex<logItems.Count) ShowEvent(logItems[e.RowIndex]);};
+            logs.KeyDown+=delegate(object s,KeyEventArgs e){
+                if(e.KeyCode==Keys.Enter && logs.CurrentRow!=null && logs.CurrentRow.Index<logItems.Count)
+                { e.SuppressKeyPress=true; ShowEvent(logItems[logs.CurrentRow.Index]); }
+            };
             logs.CellValueNeeded+=delegate(object s,DataGridViewCellValueEventArgs e) {
                 if(e.RowIndex<0 || e.RowIndex>=logItems.Count) return;
                 var item=logItems[e.RowIndex];
@@ -185,7 +195,7 @@ namespace FieldSim
             int rw=width<1050?166:188, pad=width<1050?20:28;
             Place(rail,0,0,rw,height); Place(desk,rw,0,width-rw,height);
             for(int i=0;i<nav.Length;i++) Place(nav[i],12,144+49*i,rw-24,42);
-            Place(railFoot,22,height-49,rw-27,32); rail.Invalidate();
+            Place(railFoot,22,height-49,rw-27,32); Place(lastFault,12,height-108,rw-24,38); rail.Invalidate();
             int w=width-rw-2*pad, h=height-122;
             Place(heading,pad,16,w-150,50); Place(sub,pad+2,66,w-128,26);
             Place(create,pad+w-118,30,118,42);
@@ -209,7 +219,7 @@ namespace FieldSim
         {
             page=dest;
             string[] titles={"设备总览","数据监视","通信日志"};
-            string[] descriptions={"管理仿真设备、监听端口与连接状态。","查看设备点位的实时值，或手动写入仿真数据。","查看设备启停、客户端连接与读写记录，保留最近 500 条。"};
+            string[] descriptions={"管理仿真设备、监听端口与连接状态。","查看设备点位的实时值，或手动写入仿真数据。","保留最近 500 条记录。双击一行或按 Enter 查看、复制完整详情。"};
             heading.Text=titles[dest]; sub.Text=descriptions[dest]; create.Visible=dest==0;
             for(int i=0;i<pages.Length;i++){pages[i].Visible=i==dest;nav[i].Active=i==dest;nav[i].Invalidate();}
             RefreshLive();
@@ -267,6 +277,12 @@ namespace FieldSim
         void RefreshLive()
         {
             if(!ready) return;
+            var fault=journal.LastError;
+            if(fault!=shownError)
+            {
+                shownError=fault; lastFault.Visible=fault!=null;
+                errorTip.SetToolTip(lastFault,fault==null?"":fault.FullText);
+            }
             if(page==0)
             {
                 metrics[0].Set(hosts.Count); metrics[1].Set(hosts.Count(h=>h.Running)); metrics[2].Set(hosts.Sum(h=>h.Connections));
@@ -367,6 +383,19 @@ namespace FieldSim
             try{ ConfigStore.Save(configs);return true; } catch(Exception ex){ Info(ex.Message,"配置保存失败");return false; }
         }
         void Info(string s,string title){MessageBox.Show(this,s,title,MessageBoxButtons.OK,MessageBoxIcon.Information);}
+        void ShowEvent(LogEntry entry)
+        {
+            if(entry==null) return;
+            using(var dlg=new Form {Text=entry.Kind=="异常"?"通信错误详情":"事件详情",Font=Font,StartPosition=FormStartPosition.CenterParent,
+                ClientSize=new Size(Palette.Px(640),Palette.Px(330)),MinimizeBox=false,ShowInTaskbar=false})
+            {
+                var details=new TextBox {Multiline=true,ReadOnly=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,
+                    BackColor=Color.White,Text=entry.FullText};
+                var copy=new Button {Text="复制完整信息",Dock=DockStyle.Bottom,Height=Palette.Px(38)};
+                copy.Click+=delegate {try {Clipboard.SetText(entry.FullText);copy.Text="已复制";} catch(System.Runtime.InteropServices.ExternalException){details.SelectAll();details.Focus();}};
+                dlg.Controls.Add(details);dlg.Controls.Add(copy);dlg.ShowDialog(this);
+            }
+        }
         void WriteValue()
         {
             var h=MonitorHost(); if(h==null || points.CurrentRow==null) return;

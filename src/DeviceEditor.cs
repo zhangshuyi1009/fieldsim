@@ -483,7 +483,7 @@ namespace FieldSim
             station.Maximum = modbus ? 255 : 254;
             station.Value = Math.Max((int)station.Minimum, Math.Min((int)station.Maximum, draft.Station));
             stationLabel.Text = modbus ? "站号（Unit ID）" : "服务端节点号";
-            addressHint.Text = modbus ? "地址从 0 开始，HR 0 对应保持寄存器 40001。报警 BOOL 使用线圈地址。"
+            addressHint.Text = modbus ? "地址填从 0 开始的报文偏移。第一个保持寄存器填 HR 0，对应 WinCC 六位 4x 地址 400001。"
                 : "普通点填字地址，如 100。报警点填“字.位”，如 100.03 表示第 100 字的第 3 位（0～15）。";
             foreach (string[] row in draft.Rows) AppendRow(row);
             error.Text = String.Empty;

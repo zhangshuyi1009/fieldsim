@@ -13,8 +13,9 @@ namespace FieldSim
         private static readonly ConditionalWeakTable<DeviceMemory, HashSet<int>> Clients =
             new ConditionalWeakTable<DeviceMemory, HashSet<int>>();
 
-        public static void Serve(NetworkStream stream, DeviceConfig cfg, DeviceMemory mem, Action<string> log)
+        public static void Serve(NetworkStream stream, DeviceConfig cfg, DeviceMemory mem, Action<string> log, Action<string> error = null)
         {
+            error=error??log??delegate { };
             HashSet<int> clients = Clients.GetOrCreateValue(mem);
             int clientNode = 0;
             int serverNode = cfg.FinsNode;
@@ -25,38 +26,48 @@ namespace FieldSim
                 {
                     if (ReadUInt32(header, 0) != 0x46494e53)
                     {
+                        error("FINS/TCP 错误 0x01 · 报文未以 FINS 标识开头，请核对客户端驱动。头部："+BitConverter.ToString(header));
                         Send(stream, 3, 1, NoData);
                         return;
                     }
                     uint length = ReadUInt32(header, 4);
                     uint command = ReadUInt32(header, 8);
-                    if (command == 3) return; // Peer is closing after a transport error.
+                    if (command == 3) {error("对端发送 FINS/TCP 错误通知，错误码 0x"+ReadUInt32(header,12).ToString("X8")+"。头部："+BitConverter.ToString(header));return;}
                     if (length < 8 || length > FrameLimit + 8)
                     {
+                        error("FINS/TCP 错误 0x02 · 长度 "+length+" 超出 8～"+(FrameLimit+8)+"。头部："+BitConverter.ToString(header));
                         Send(stream, 3, 2, NoData);
                         return;
                     }
                     if (ReadUInt32(header, 12) != 0 || command != (clientNode == 0 ? 0u : 2u))
                     {
+                        error("FINS/TCP 错误 0x03 · 收到命令 "+command+"，当前期望 "+(clientNode==0?"节点握手 0":"数据命令 2")+"，请求错误字段应为 0。头部："+BitConverter.ToString(header));
                         Send(stream, 3, 3, NoData);
                         return;
                     }
                     byte[] frame = new byte[(int)length - 8];
-                    if (!ReadAll(stream, frame)) return;
+                    if (!ReadAll(stream, frame)) { error("FINS/TCP 对端在帧接收完成前断开。头部："+BitConverter.ToString(header));return; }
                     if (command == 0)
                     {
-                        int error = frame.Length == 4
+                        int handshakeCode = frame.Length == 4
                             ? ReserveNode(clients, ReadUInt32(frame, 0), serverNode, out clientNode)
                             : 2;
                         byte[] nodes = new byte[8];
                         WriteUInt32(nodes, 0, (uint)clientNode);
                         WriteUInt32(nodes, 4, (uint)serverNode);
-                        Send(stream, 1, error, nodes);
-                        if (error != 0) return;
+                        Send(stream, 1, handshakeCode, nodes);
+                        if (handshakeCode != 0)
+                        {
+                            string why= handshakeCode==2?"节点字段应为 4 字节":handshakeCode==0x23?"源节点超出 0～254":
+                                handshakeCode==0x24?"源节点与服务端相同":handshakeCode==0x21?"源节点已被其他连接占用":"自动分配的节点已用完";
+                            error("FINS/TCP 握手错误 0x"+handshakeCode.ToString("X2")+" · "+why+"；服务端节点 "+serverNode+"，请求数据："+BitConverter.ToString(frame));
+                            return;
+                        }
                         continue;
                     }
                     if (frame.Length < 12)
                     {
+                        error("FINS/TCP 错误 0x02 · FINS 命令帧只有 "+frame.Length+" 字节，至少需要 12 字节。请求："+BitConverter.ToString(frame));
                         Send(stream, 3, 2, NoData);
                         return;
                     }
@@ -81,7 +92,10 @@ namespace FieldSim
                         Array.Copy(data, 0, reply, 14, data.Length);
                         Send(stream, 2, 0, reply);
                     }
-                    if (log != null) log(Describe(frame, endCode));
+                    if(endCode!=0)
+                        error(Describe(frame,endCode)+" · SID "+frame[9]+" · 源节点 "+frame[7]+" → 目标节点 "+frame[4]+"，单元 "+frame[5]+" · "+
+                            Explain(frame,endCode,serverNode,mem)+((frame[0]&1)!=0?"（请求标记为无需应答）":"")+"\r\n请求 FINS 帧："+BitConverter.ToString(frame));
+                    else if (log != null) log(Describe(frame,0));
                 }
             }
             finally
@@ -103,7 +117,28 @@ namespace FieldSim
                     frame[11] == 1 ? "读取" : "写入", area, ReadWord(frame, 13),
                     bits ? "." + frame[15] : "", ReadWord(frame, 16));
             }
-            return endCode == 0 ? action : action + "  错误 " + endCode.ToString("X4");
+            return endCode == 0 ? action : action + " · 命令 "+frame[10].ToString("X2")+frame[11].ToString("X2")+" · 结束码 0x" + endCode.ToString("X4");
+        }
+
+        static string Explain(byte[] p,int code,int serverNode,DeviceMemory mem)
+        {
+            switch(code)
+            {
+                case 0x0201:return "目标节点不匹配，设备节点为 "+serverNode+"。";
+                case 0x0202:return "目标单元不匹配，请选择 CPU 单元 0。";
+                case 0x0401:return "不支持此命令，请使用存储区读 0101 或写 0102。";
+                case 0x1001:return "读取命令长度应为 18 字节，实际 "+p.Length+"。";
+                case 0x1002:return "命令缺少地址或数量字段，实际 "+p.Length+" 字节，至少需要 18。";
+                case 0x1003:return "写入数据长度与声明数量不符，实际数据 "+(p.Length-18)+" 字节。";
+                case 0x1004:return "位数据值超出范围，仅接受 00 或 01。";
+                case 0x1101:return "未知存储区代码 0x"+p[12].ToString("X2")+"，请选 DM、CIO、WR、HR 或 AR。";
+                case 0x110b:return "请求的应答超过帧长度限制，请减少单次读取数量。";
+                default:
+                    bool bits=p[12]<0x80;
+                    if(p[15]>(bits?15:0)) return bits?"位号必须在 0～15 之间。":"按字访问时位号必须为 0。";
+                    int n=ReadWord(p,16);
+                    return mem.DescribeGap(AreaName(p[12]),ReadWord(p,13),bits?(p[15]+n+15)/16:n);
+            }
         }
 
         private static int ReserveNode(HashSet<int> clients, uint requested, int server, out int node)

@@ -7,22 +7,24 @@ namespace FieldSim
     {
         static readonly string[] ReadAreas = { "", "COIL", "DI", "HR", "IR" };
 
-        public static void Serve(NetworkStream stream, DeviceConfig cfg, DeviceMemory mem, Action<string> log)
+        public static void Serve(NetworkStream stream, DeviceConfig cfg, DeviceMemory mem, Action<string> log, Action<string> error = null)
         {
+            error=error??log;
             var header = new byte[7];
             while (ReadFully(stream, header))
             {
                 int length = GetWord(header, 4);
                 if (GetWord(header, 2) != 0 || length < 2 || length > 254)
                 {
-                    log("Modbus TCP 报文头无效，连接已关闭");
+                    error("Modbus TCP 报文头无效，连接已关闭。协议 ID="+GetWord(header,2)+"（应为 0），长度="+length+"（应为 2～254）。收到 MBAP："+BitConverter.ToString(header));
                     return;
                 }
                 var request = new byte[length - 1];
-                if (!ReadFully(stream, request)) return;
+                if (!ReadFully(stream, request)) { error("Modbus TCP 请求未收全，MBAP："+BitConverter.ToString(header)+"，期望 PDU 字节数 "+request.Length+"。");return; }
+                string context="Modbus TCP · 事务 "+GetWord(header,0)+" · Unit ID "+header[6]+" · "+Describe(request);
                 if (header[6] != cfg.UnitId)
                 {
-                    log(String.Format("忽略站号 {0} 的请求，本机站号 {1}", header[6], cfg.UnitId));
+                    error(context+" · 忽略请求，无应答。设备站号为 "+cfg.UnitId+"，请将 FieldSim 站号与 WinCC 远程从站地址设为同一值。\r\n请求 PDU："+BitConverter.ToString(request));
                     continue;
                 }
 
@@ -33,10 +35,51 @@ namespace FieldSim
                 Buffer.BlockCopy(response, 0, frame, header.Length, response.Length);
                 stream.Write(frame, 0, frame.Length);
 
-                string address = request.Length >= 3 ? "  地址 " + GetWord(request, 1) : "";
-                string result = response[0] >= 0x80 ? "异常码 " + response[1].ToString("X2") : "完成";
-                log(String.Format("Modbus FC{0:D2}{1}  {2}", request[0], address, result));
+                if(response[0]>=0x80)
+                {
+                    int code=response[1];
+                    string reason=code==1?"不支持此功能码。支持 FC01、02、03、04、05、06、15、16（十进制）。":
+                        code==2?mem.DescribeGap(Area(request[0]),GetWord(request,1),Quantity(request)):InvalidValue(request);
+                    error(context+" · 异常码 0x"+code.ToString("X2")+" · "+reason+"\r\n请求 PDU："+BitConverter.ToString(request)+"\r\n应答 PDU："+BitConverter.ToString(response));
+                }
+                else log(context+" · 完成");
             }
+        }
+
+        static string Area(int fc)
+        {
+            if(fc>=1 && fc<=4) return ReadAreas[fc];
+            if(fc==5 || fc==15) return "COIL";
+            return fc==6 || fc==16?"HR":null;
+        }
+        static int Quantity(byte[] p)
+        {
+            return p[0]==5 || p[0]==6?1:GetWord(p,3);
+        }
+        static string Describe(byte[] p)
+        {
+            int fc=p[0]; string text="FC"+fc.ToString("D2");
+            string area=Area(fc);
+            if(area==null || p.Length<3) return text;
+            int start=GetWord(p,1);
+            text+=(fc<=4?" 读取 ":" 写入 ")+area+" "+start;
+            if(p.Length>=5)
+            {
+                int count=Quantity(p);
+                if(count>1) text+="～"+(start+count-1);
+                text+="（数量 "+count+"）";
+            }
+            return text;
+        }
+        static string InvalidValue(byte[] p)
+        {
+            int fc=p[0]; bool multi=fc==15 || fc==16;
+            if((!multi && p.Length!=5) || (multi && p.Length<6))
+                return "请求 PDU 长度为 "+p.Length+" 字节，"+(multi?"缺少写入头部或数据。":"此功能要求 5 字节。");
+            if(fc==5) return "单线圈写入值 0x"+GetWord(p,3).ToString("X4")+" 无效，应为 FF00 或 0000。";
+            int n=Quantity(p),max=fc<=2?2000:fc==15?1968:fc==16?123:125;
+            if(n<1 || n>max) return "请求数量 "+n+" 超出范围 1～"+max+"。";
+            return "写入数据长度不一致。声明 "+p[5]+" 字节，实际 "+(p.Length-6)+" 字节，按数量应为 "+(fc==15?(n+7)/8:n*2)+" 字节。";
         }
 
         static byte[] Process(byte[] request, DeviceMemory mem)
