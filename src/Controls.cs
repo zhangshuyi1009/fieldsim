@@ -8,8 +8,17 @@ namespace FieldSim
     internal static class Palette
     {
         internal static readonly Color Paper = Color.FromArgb(245,248,248), Ink = Color.FromArgb(29,48,56),
-            Muted = Color.FromArgb(90,111,120), Line = Color.FromArgb(220,229,231), Teal = Color.FromArgb(8,127,117),
+            Muted = Color.FromArgb(73,94,104), Line = Color.FromArgb(207,220,223), Teal = Color.FromArgb(7,112,103),
             Navy = Color.FromArgb(22,44,52), Mint = Color.FromArgb(226,245,239);
+        internal static readonly float DpiScale = ReadDpiScale();
+        private static float ReadDpiScale()
+        {
+            using (var graphics = Graphics.FromHwnd(IntPtr.Zero)) return graphics.DpiX / 96f;
+        }
+        internal static int Px(int logical)
+        {
+            return (int)Math.Round(logical * DpiScale, MidpointRounding.AwayFromZero);
+        }
         internal static Font Font(float size, bool bold = false) { return new Font("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular); }
         internal static void Round(Graphics g, Rectangle r, int radius, Color fill, Color edge)
         {
@@ -26,8 +35,10 @@ namespace FieldSim
         }
         internal static void Text(Graphics g, string s, Font f, Rectangle r, Color c, bool center = false)
         {
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             TextRenderer.DrawText(g, s, f, r, c, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping |
+                (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
         }
         internal static Label Label(string s, float size, Color color, bool bold = false)
         {
@@ -70,18 +81,25 @@ namespace FieldSim
         {
             Text = caption; face = fill; ink = text; edge = border; glyph = icon;
             Cursor = Cursors.Hand; FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
-            Font = Palette.Font(9.5f,true); SetStyle(ControlStyles.OptimizedDoubleBuffer,true);
+            Font = Palette.Font(10,true); SetStyle(ControlStyles.OptimizedDoubleBuffer,true);
         }
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g=e.Graphics; g.Clear(Parent.BackColor);
-            Palette.Round(g,new Rectangle(0,0,Width-1,Height-1),6,hover ? ControlPaint.Dark(face,.055f) : face,edge);
-            int w=TextRenderer.MeasureText(Text,Font).Width, start=(Width-w-(glyph==null?0:22))/2;
-            if(glyph!=null) Palette.Icon(g,glyph,start,(Height-16)/2,16,ink);
-            Palette.Text(g,Text,Font,new Rectangle(start+(glyph==null?0:22),0,w+1,Height),ink);
-            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,new Rectangle(4,4,Width-8,Height-8),ink,face);
+            var g=e.Graphics; g.Clear(Parent == null ? BackColor : Parent.BackColor);
+            Color background = !Enabled ? Palette.Paper : hover ? ControlPaint.Dark(face,.055f) : face;
+            Color foreground = Enabled ? ink : Palette.Muted;
+            Palette.Round(g, new Rectangle(0,0,Width-1,Height-1),Palette.Px(6),background,edge);
+            int iconSize = glyph == null ? 0 : Palette.Px(16);
+            int iconSpace = glyph == null ? 0 : Palette.Px(22);
+            int textWidth = TextRenderer.MeasureText(g, Text, Font, Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            textWidth = Math.Max(0, Math.Min(textWidth + 1, Width - iconSpace - 2 * Palette.Px(4)));
+            int start = (Width - textWidth - iconSpace) / 2;
+            if(glyph!=null) Palette.Icon(g,glyph,start,(Height-iconSize)/2,iconSize,foreground);
+            Palette.Text(g,Text,Font,new Rectangle(start+iconSpace,0,textWidth,Height),foreground,true);
+            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-Palette.Px(4),-Palette.Px(4)),ink,face);
         }
     }
     internal sealed class RailButton : Button
@@ -90,18 +108,19 @@ namespace FieldSim
         readonly string icon;
         internal RailButton(string caption,string icon)
         {
-            Text=caption; this.icon=icon; Cursor=Cursors.Hand; Font=Palette.Font(10,true);
+            Text=caption; this.icon=icon; Cursor=Cursors.Hand; Font=Palette.Font(10.5f,true);
             FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0; SetStyle(ControlStyles.OptimizedDoubleBuffer,true);
         }
         protected override void OnPaint(PaintEventArgs e)
         {
             var g=e.Graphics; g.Clear(Palette.Navy);
-            var color=Active?Color.White:Color.FromArgb(181,202,206);
+            var color=Active?Color.White:Color.FromArgb(202,218,221);
             if(Active || ClientRectangle.Contains(PointToClient(Cursor.Position)))
-                Palette.Round(g,new Rectangle(0,0,Width-1,Height-1),7,Active?Color.FromArgb(39,83,86):Color.FromArgb(30,59,67),Color.Transparent);
-            Palette.Icon(g,icon,15,(Height-20)/2,20,Active?Color.FromArgb(109,228,197):color);
-            Palette.Text(g,Text,Font,new Rectangle(47,0,Width-51,Height),color);
-            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,new Rectangle(4,4,Width-8,Height-8),color,Palette.Navy);
+                Palette.Round(g,new Rectangle(0,0,Width-1,Height-1),Palette.Px(7),Active?Color.FromArgb(39,83,86):Color.FromArgb(30,59,67),Color.Transparent);
+            int iconSize=Palette.Px(20);
+            Palette.Icon(g,icon,Palette.Px(15),(Height-iconSize)/2,iconSize,Active?Color.FromArgb(109,228,197):color);
+            Palette.Text(g,Text,Font,new Rectangle(Palette.Px(48),0,Width-Palette.Px(52),Height),color);
+            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-Palette.Px(4),-Palette.Px(4)),color,Palette.Navy);
         }
     }
     internal sealed class Card : Panel
@@ -116,7 +135,7 @@ namespace FieldSim
     internal sealed class Metric : Control
     {
         readonly string caption,icon; readonly Color accent,tint;
-        readonly Font small=Palette.Font(10), big=new Font("Segoe UI",27,FontStyle.Bold);
+        readonly Font small=Palette.Font(10.5f), big=new Font("Segoe UI",27,FontStyle.Bold);
         string value="0";
         internal Metric(string caption,string icon,Color accent,Color tint)
         { this.caption=caption; this.icon=icon; this.accent=accent; this.tint=tint; DoubleBuffered=true; }
@@ -124,11 +143,11 @@ namespace FieldSim
         protected override void OnPaint(PaintEventArgs e)
         {
             var g=e.Graphics; g.Clear(Palette.Paper);
-            Palette.Round(g,new Rectangle(0,0,Width-1,Height-1),8,Color.White,Palette.Line);
-            Palette.Text(g,caption,small,new Rectangle(15,11,Width-75,23),Palette.Muted);
-            Palette.Text(g,value,big,new Rectangle(13,32,Width-72,51),Palette.Ink);
-            Palette.Round(g,new Rectangle(Width-56,20,36,36),10,tint,Color.Transparent);
-            Palette.Icon(g,icon,Width-48,28,20,accent);
+            Palette.Round(g,new Rectangle(0,0,Width-1,Height-1),Palette.Px(8),Color.White,Palette.Line);
+            Palette.Text(g,caption,small,new Rectangle(Palette.Px(17),Palette.Px(10),Width-Palette.Px(69),Palette.Px(25)),Palette.Muted);
+            Palette.Text(g,value,big,new Rectangle(Palette.Px(16),Palette.Px(32),Width-Palette.Px(72),Palette.Px(51)),Palette.Ink);
+            Palette.Round(g,new Rectangle(Width-Palette.Px(54),Palette.Px(20),Palette.Px(36),Palette.Px(36)),Palette.Px(10),tint,Color.Transparent);
+            Palette.Icon(g,icon,Width-Palette.Px(46),Palette.Px(28),Palette.Px(20),accent);
         }
         protected override void Dispose(bool disposing) { if(disposing){small.Dispose();big.Dispose();} base.Dispose(disposing); }
     }
@@ -141,16 +160,16 @@ namespace FieldSim
             ReadOnly=true; MultiSelect=false; SelectionMode=DataGridViewSelectionMode.FullRowSelect;
             CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal; GridColor=Palette.Line;
             EnableHeadersVisualStyles=false; ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None;
-            ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle { BackColor=Palette.Paper, ForeColor=Palette.Muted, Font=Palette.Font(9),
-                SelectionBackColor=Palette.Paper, SelectionForeColor=Palette.Muted, Padding=new Padding(8,0,0,0) };
-            DefaultCellStyle=new DataGridViewCellStyle { BackColor=Color.White, ForeColor=Palette.Ink, Font=Palette.Font(9.5f), SelectionBackColor=Color.FromArgb(236,247,245),
-                SelectionForeColor=Palette.Ink, Padding=new Padding(8,0,0,0) };
+            ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle { BackColor=Palette.Paper, ForeColor=Palette.Muted, Font=Palette.Font(9.5f,true),
+                SelectionBackColor=Palette.Paper, SelectionForeColor=Palette.Muted, Padding=new Padding(Palette.Px(8),0,0,0) };
+            DefaultCellStyle=new DataGridViewCellStyle { BackColor=Color.White, ForeColor=Palette.Ink, Font=Palette.Font(11), SelectionBackColor=Color.FromArgb(226,243,239),
+                SelectionForeColor=Palette.Ink, Padding=new Padding(Palette.Px(8),0,0,0) };
             ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            ColumnHeadersHeight=33; RowTemplate.Height=43; AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;
+            ColumnHeadersHeight=Palette.Px(35); RowTemplate.Height=Palette.Px(43); AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;
         }
         internal void Col(string key,string caption,int weight)
         {
-            Columns.Add(new DataGridViewTextBoxColumn { Name=key, HeaderText=caption,FillWeight=weight,MinimumWidth=40,
+            Columns.Add(new DataGridViewTextBoxColumn { Name=key, HeaderText=caption,FillWeight=weight,MinimumWidth=Palette.Px(40),
                 SortMode=DataGridViewColumnSortMode.NotSortable });
         }
     }

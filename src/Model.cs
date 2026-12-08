@@ -23,6 +23,8 @@ namespace FieldSim
     {
         public string Id = Guid.NewGuid().ToString("N"), Name = "", Protocol = "Modbus TCP", BindIP = "127.0.0.1";
         public int Port = 502, UnitId = 1, FinsNode = 10;
+        public string AdapterId = "";
+        public int PrefixLength;
         public List<PointConfig> Points = new List<PointConfig>();
         public override string ToString() { return Name; }
     }
@@ -63,9 +65,11 @@ namespace FieldSim
             foreach (var d in devices)
             {
                 IPAddress ip;
+                Guid adapter;
                 if (d == null || String.IsNullOrWhiteSpace(d.Id) || !ids.Add(d.Id) || String.IsNullOrWhiteSpace(d.Name)
                     || (d.Protocol != "Modbus TCP" && d.Protocol != "FINS/TCP")
                     || !IPAddress.TryParse(d.BindIP, out ip) || ip.AddressFamily != AddressFamily.InterNetwork
+                    || (!String.IsNullOrEmpty(d.AdapterId) && (!Guid.TryParse(d.AdapterId,out adapter) || d.PrefixLength<0 || d.PrefixLength>32))
                     || d.Port < 1 || d.Port > 65535 || d.UnitId < 0 || d.UnitId > 255 || d.FinsNode < 1 || d.FinsNode > 254 || d.Points == null)
                     throw new InvalidDataException("设备配置无效，请检查名称、IPv4、端口及节点编号。");
                 var seen = new HashSet<string>();

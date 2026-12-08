@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Windows.Forms;
 
 namespace FieldSim
@@ -14,18 +12,24 @@ namespace FieldSim
         private const string Modbus = "Modbus TCP";
         private const string Fins = "FINS/TCP";
         private static readonly Color Ink = Color.FromArgb(33, 51, 61);
-        private static readonly Color Muted = Color.FromArgb(83, 104, 112);
+        private static readonly Color Muted = Color.FromArgb(62, 82, 91);
         private static readonly Color Accent = Color.FromArgb(8, 127, 117);
         private static readonly Color Surface = Color.FromArgb(244, 247, 248);
         private static readonly Color Line = Color.FromArgb(217, 227, 229);
 
         private readonly TextBox deviceName = new TextBox();
         private readonly ComboBox protocol = new ComboBox();
+        private readonly ComboBox adapter = new ComboBox();
         private readonly ComboBox ip = new ComboBox();
         private readonly NumericUpDown port = new NumericUpDown();
         private readonly NumericUpDown station = new NumericUpDown();
         private readonly Label stationLabel = new Label();
         private readonly Label addressHint = new Label();
+        private readonly Label networkHint = new Label();
+        private readonly List<LanNetwork> networks = LanNetwork.All();
+        private readonly List<IPAddress> configuredAddresses = new List<IPAddress>();
+        private readonly DeviceConfig initialConfig;
+        private readonly object offlineEntry = "原网卡离线（保留已配置地址）";
         private readonly Label error = new Label();
         private readonly DataGridView grid = new DataGridView();
         private readonly DataGridViewComboBoxColumn areaColumn = new DataGridViewComboBoxColumn();
@@ -43,42 +47,54 @@ namespace FieldSim
 
         public DeviceConfig Result { get; private set; }
 
-        public DeviceEditor(DeviceConfig initial)
+        public DeviceEditor(DeviceConfig initial) : this(initial, new DeviceConfig[0]) { }
+
+        public DeviceEditor(DeviceConfig initial, IEnumerable<DeviceConfig> configured)
         {
+            SuspendLayout();
+            foreach(var config in configured)
+            {
+                IPAddress address;
+                if((initial==null || config.Id!=initial.Id) && IPAddress.TryParse(config.BindIP,out address)) configuredAddresses.Add(address);
+            }
+            initialConfig = initial;
             id = initial != null && !String.IsNullOrWhiteSpace(initial.Id)
                 ? initial.Id : Guid.NewGuid().ToString("N");
             Text = initial == null ? "添加设备" : "设备配置";
-            Font = new Font("Microsoft YaHei UI", 9f);
+            Font = new Font("Microsoft YaHei UI", 10.5f);
             ForeColor = Ink;
             BackColor = Surface;
-            AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             ShowIcon = false;
             MinimizeBox = false;
-            MinimumSize = new Size(660, 545);
-            ClientSize = new Size(812, 636);
+            MinimumSize = new Size(630, 460);
+            ClientSize = new Size(840, 648);
 
             TableLayoutPanel layout = Table(1);
             layout.Padding = new Padding(20, 8, 20, 8);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 165));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 223));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 12));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-            Controls.Add(layout);
+            Panel viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            layout.Dock = DockStyle.None;
+            layout.Size = ClientSize;
+            viewport.Controls.Add(layout);
+            Controls.Add(viewport);
             Label heading = Caption(Text, 18f, true);
             layout.Controls.Add(heading, 0, 0);
             layout.Controls.Add(BuildNetworkPanel(), 0, 1);
             layout.Controls.Add(BuildPointsPanel(), 0, 3);
             layout.Controls.Add(BuildFooter(), 0, 4);
 
-            PopulateIpOptions();
             string current = initial != null && initial.Protocol == Fins ? Fins : Modbus;
             deviceName.Text = initial == null ? "仿真设备" : initial.Name;
-            ip.Text = initial == null || String.IsNullOrWhiteSpace(initial.BindIP)
-                ? "127.0.0.1" : initial.BindIP;
+            PopulateAdapters(initial);
+            ip.TextChanged += delegate { error.Text = String.Empty; };
             if (initial != null)
             {
                 ProtocolDraft existing = DefaultDraft(current);
@@ -94,7 +110,29 @@ namespace FieldSim
             }
             protocol.SelectedIndexChanged += delegate { ChangeProtocol(); };
             protocol.SelectedItem = current;
+            Load += delegate
+            {
+                float scale;
+                using (Graphics g = CreateGraphics()) scale = g.DpiX / 96f;
+                Rectangle desktop = Screen.FromControl(Owner ?? this).WorkingArea;
+                Size available = new Size(Math.Max(1, desktop.Width - 8), Math.Max(1, desktop.Height - 8));
+                MinimumSize = new Size(Math.Min(MinimumSize.Width, available.Width), Math.Min(MinimumSize.Height, available.Height));
+                Size = new Size(Math.Min(Width, available.Width), Math.Min(Height, available.Height));
+                Size contentMin = new Size((int)Math.Ceiling(616 * scale), (int)Math.Ceiling(530 * scale));
+                viewport.AutoScrollMinSize = contentMin;
+                Action fit = delegate
+                {
+                    layout.Size = new Size(Math.Max(contentMin.Width, viewport.ClientSize.Width),
+                        Math.Max(contentMin.Height, viewport.ClientSize.Height));
+                };
+                viewport.ClientSizeChanged += delegate { fit(); };
+                fit();
+                grid.ColumnHeadersHeight = (int)Math.Ceiling(35 * scale);
+                grid.RowTemplate.Height = (int)Math.Ceiling(34 * scale);
+                foreach (DataGridViewRow row in grid.Rows) row.Height = grid.RowTemplate.Height;
+            };
             Shown += delegate { deviceName.Select(); deviceName.SelectAll(); };
+            ResumeLayout(true);
         }
 
         private static TableLayoutPanel Table(params float[] widths)
@@ -137,10 +175,10 @@ namespace FieldSim
 
         private Control BuildNetworkPanel()
         {
-            TableLayoutPanel panel = Table(49, 25, 26);
+            TableLayoutPanel panel = Table(50, 50);
             panel.BackColor = Color.White;
             panel.Padding = new Padding(14, 8, 14, 7);
-            foreach (int height in new[] { 23, 32, 24, 33 })
+            foreach (int height in new[] { 23, 34, 23, 34, 23, 34 })
                 panel.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             protocol.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -151,34 +189,118 @@ namespace FieldSim
             station.Minimum = 1;
             station.Maximum = 254;
             ip.DropDownStyle = ComboBoxStyle.DropDown;
+            adapter.DropDownStyle = ComboBoxStyle.DropDownList;
             AddField(panel, 0, 0, 1, "设备名称", deviceName, new Label());
-            AddField(panel, 1, 0, 2, "通信协议", protocol, new Label());
-            AddField(panel, 0, 2, 1, "监听 IP", ip, new Label());
-            AddField(panel, 1, 2, 1, "TCP 端口", port, new Label());
-            AddField(panel, 2, 2, 1, "站号", station, stationLabel);
-            Label hint = Caption("使用本机网卡的 IPv4 地址。127.0.0.1 仅限本机连接，0.0.0.0 监听全部网卡。", 8.5f, false);
-            hint.ForeColor = Muted;
-            panel.Controls.Add(hint, 0, 4);
-            panel.SetColumnSpan(hint, 3);
+            AddField(panel, 1, 0, 1, "通信协议", protocol, new Label());
+            AddField(panel, 0, 2, 1, "网络适配器", adapter, new Label());
+            AddField(panel, 1, 2, 1, "设备 IP（可输入）", ip, new Label());
+            AddField(panel, 0, 4, 1, "TCP 端口", port, new Label());
+            AddField(panel, 1, 4, 1, "站号", station, stationLabel);
+            networkHint.ForeColor = Muted;
+            networkHint.Font = new Font(Font.FontFamily, 9.5f);
+            networkHint.Dock = DockStyle.Fill;
+            networkHint.TextAlign = ContentAlignment.MiddleLeft;
+            networkHint.Margin = Padding.Empty;
+            panel.Controls.Add(networkHint, 0, 6);
+            panel.SetColumnSpan(networkHint, 2);
             return panel;
         }
 
-        private void PopulateIpOptions()
+        private void PopulateAdapters(DeviceConfig initial)
         {
-            ip.Items.Add("127.0.0.1");
-            ip.Items.Add("0.0.0.0");
-            try
+            adapter.Items.Add("手动（本机地址或全部网卡）");
+            foreach (LanNetwork network in networks) adapter.Items.Add(network);
+            IPAddress original;
+            IPAddress.TryParse(initial == null ? null : initial.BindIP, out original);
+            LanNetwork match = null;
+            foreach (LanNetwork network in networks)
             {
-                foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (adapter.OperationalStatus != OperationalStatus.Up) continue;
-                    foreach (UnicastIPAddressInformation info in adapter.GetIPProperties().UnicastAddresses)
-                        if (info.Address.AddressFamily == AddressFamily.InterNetwork &&
-                            !ip.Items.Contains(info.Address.ToString()))
-                            ip.Items.Add(info.Address.ToString());
-                }
+                if (initial == null) { match = network; break; }
+                if (!String.IsNullOrEmpty(initial.AdapterId) && network.Id != initial.AdapterId) continue;
+                if (original == null || original.Equals(IPAddress.Any) || IPAddress.IsLoopback(original)) continue;
+                if (network.Address.Equals(original)) { match = network; break; }
+                if (network.Contains(original) && (match == null || network.Prefix > match.Prefix)) match = network;
             }
-            catch (NetworkInformationException) { /* Manual entry remains available. */ }
+            if (match != null) adapter.SelectedItem = match;
+            else if (initial != null && !String.IsNullOrEmpty(initial.AdapterId))
+                adapter.SelectedIndex = adapter.Items.Add(offlineEntry);
+            else adapter.SelectedIndex = 0;
+            string originalText = initial == null ? null : initial.BindIP;
+            SetAddressChoices(originalText, true);
+            adapter.SelectedIndexChanged += delegate { SetAddressChoices(ip.Text, false); };
+            adapter.DropDown += delegate
+            {
+                int needed = adapter.Width;
+                foreach (object item in adapter.Items)
+                    needed = Math.Max(needed, TextRenderer.MeasureText(item.ToString(), adapter.Font).Width + 24);
+                adapter.DropDownWidth = Math.Min(needed, Screen.FromControl(adapter).WorkingArea.Width);
+            };
+        }
+
+        private void SetAddressChoices(string previous, bool opening)
+        {
+            ip.Items.Clear();
+            LanNetwork selected = adapter.SelectedItem as LanNetwork;
+            IPAddress address;
+            IPAddress.TryParse(previous, out address);
+            string next = previous;
+            if (selected != null)
+            {
+                ip.Items.Add(selected.Address.ToString());
+                string suggestion = selected.Suggest(configuredAddresses);
+                if (!String.IsNullOrEmpty(suggestion) && !ip.Items.Contains(suggestion)) ip.Items.Add(suggestion);
+                if (!opening && (address == null || !selected.Usable(address))) next = null;
+                if (String.IsNullOrEmpty(next)) next = String.IsNullOrEmpty(suggestion) ? selected.Address.ToString() : suggestion;
+                networkHint.Text = "请确认设备 IP 在局域网中空闲。启动时，添加临时地址需要 Windows 管理员授权。";
+            }
+            else if (ReferenceEquals(adapter.SelectedItem, offlineEntry))
+            {
+                next = initialConfig.BindIP;
+                ip.Items.Add(next);
+                networkHint.Text = "原网卡或地址段当前不可用。可保留原设备 IP，或选择在线网卡后更换地址。";
+            }
+            else
+            {
+                ip.Items.Add("127.0.0.1");
+                ip.Items.Add("0.0.0.0");
+                foreach (LanNetwork network in networks)
+                    if (!ip.Items.Contains(network.Address.ToString())) ip.Items.Add(network.Address.ToString());
+                if (String.IsNullOrEmpty(next) || (!opening && !IsManualAddress(address))) next = "127.0.0.1";
+                networkHint.Text = "127.0.0.1 用于本机测试，0.0.0.0 监听全部网卡。要使用同网段新 IP，请选择具体网卡。";
+            }
+            ip.Text = next;
+            error.Text = String.Empty;
+        }
+
+        private bool IsManualAddress(IPAddress address)
+        {
+            return address != null && (address.Equals(IPAddress.Any) || IPAddress.IsLoopback(address)
+                || networks.Exists(n => n.Address.Equals(address)));
+        }
+
+        private bool ValidateBinding(IPAddress address)
+        {
+            LanNetwork selected = adapter.SelectedItem as LanNetwork;
+            if (selected != null)
+            {
+                if (!selected.Contains(address) || !selected.Usable(address))
+                    error.Text = "请填写所选网卡同网段内可用的主机地址。";
+                else if (networks.Exists(n => n.Id != selected.Id && n.Address.Equals(address)))
+                    error.Text = "此 IP 已绑定到其他网卡，请选择对应网卡。";
+                else return true;
+            }
+            else if (ReferenceEquals(adapter.SelectedItem, offlineEntry))
+            {
+                if (address.ToString() == initialConfig.BindIP) return true;
+                error.Text = "更改设备 IP 前，请先选择在线网卡。";
+            }
+            else
+            {
+                if (IsManualAddress(address)) return true;
+                error.Text = "要使用同网段新 IP，请先选择对应网卡。";
+            }
+            ip.Focus();
+            return false;
         }
 
         private static Button ButtonFor(string text, bool primary)
@@ -228,17 +350,20 @@ namespace FieldSim
             grid.EditMode = DataGridViewEditMode.EditOnEnter;
             grid.RowHeadersVisible = false;
             grid.EnableHeadersVisualStyles = false;
+            grid.Font = Font;
+            grid.DefaultCellStyle.Font = Font;
+            grid.ColumnHeadersDefaultCellStyle.Font = new Font(Font.FontFamily, 10f, FontStyle.Bold);
             grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
             grid.ColumnHeadersDefaultCellStyle.BackColor = Surface;
             grid.ColumnHeadersDefaultCellStyle.ForeColor = Muted;
             grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Surface;
             grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(5, 0, 0, 0);
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            grid.ColumnHeadersHeight = 32;
+            grid.ColumnHeadersHeight = 35;
             grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(225, 243, 240);
             grid.DefaultCellStyle.SelectionForeColor = Ink;
             grid.DefaultCellStyle.Padding = new Padding(5, 0, 0, 0);
-            grid.RowTemplate.Height = 32;
+            grid.RowTemplate.Height = 34;
             grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             areaColumn.DisplayStyle = DataGridViewComboBoxDisplayStyle.DropDownButton;
             areaColumn.FlatStyle = FlatStyle.Flat;
@@ -262,6 +387,7 @@ namespace FieldSim
             panel.Controls.Add(grid, 0, 1);
             addressHint.Dock = DockStyle.Fill;
             addressHint.ForeColor = Muted;
+            addressHint.Font = new Font(Font.FontFamily, 9.5f);
             addressHint.TextAlign = ContentAlignment.MiddleLeft;
             addressHint.Margin = Padding.Empty;
             panel.Controls.Add(addressHint, 0, 2);
@@ -279,6 +405,8 @@ namespace FieldSim
         private Control BuildFooter()
         {
             TableLayoutPanel panel = Table(100, 0, 0);
+            panel.RowCount = 1;
+            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             panel.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 96);
             panel.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 96);
             error.ForeColor = Color.FromArgb(169, 54, 44);
@@ -402,6 +530,7 @@ namespace FieldSim
             if (name.Length == 0) { error.Text = "请填写设备名称。"; deviceName.Focus(); return; }
             string bindIP = ip.Text.Trim();
             if (!IsIPv4(bindIP)) { error.Text = "请输入有效的 IPv4 地址，例如 192.168.1.10。"; ip.Focus(); return; }
+            if (!ValidateBinding(IPAddress.Parse(bindIP))) return;
             List<PointConfig> points = new List<PointConfig>();
             HashSet<string> addresses = new HashSet<string>();
             var areas = (List<KeyValuePair<string, string>>)areaColumn.DataSource;
@@ -420,7 +549,11 @@ namespace FieldSim
                     out value) || value > limit) { PointError(row, 3, "的初始值须为 0～" + limit + " 的整数。"); return; }
                 points.Add(new PointConfig { Name = pointName, Area = area, Address = address, Value = value });
             }
+            LanNetwork selected = adapter.SelectedItem as LanNetwork;
+            bool offline = ReferenceEquals(adapter.SelectedItem, offlineEntry);
             Result = new DeviceConfig { Id = id, Name = name, Protocol = activeProtocol, BindIP = bindIP,
+                AdapterId = selected == null ? (offline ? initialConfig.AdapterId : "") : selected.Id,
+                PrefixLength = selected == null ? (offline ? initialConfig.PrefixLength : 0) : selected.Prefix,
                 Port = (int)port.Value, UnitId = activeProtocol == Modbus ? (int)station.Value : 1,
                 FinsNode = activeProtocol == Fins ? (int)station.Value : 1, Points = points };
             DialogResult = DialogResult.OK;

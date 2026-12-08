@@ -38,6 +38,9 @@ namespace FieldSim
         readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
         readonly EventLog journal;
         TcpListener listener;
+        AliasLease addressLease;
+        int generation;
+        bool preparing, closed;
         internal readonly DeviceConfig Config;
         internal readonly DeviceMemory Memory;
         internal bool Running { get { lock (gate) return listener != null; } }
@@ -48,18 +51,49 @@ namespace FieldSim
         }
         internal void Start()
         {
+            int attempt;
             lock (gate)
             {
-                if (listener != null) return;
-                var server = new TcpListener(IPAddress.Parse(Config.BindIP), Config.Port);
-                try
+                if (closed || listener != null || preparing) return;
+                preparing=true; attempt=++generation;
+            }
+            AliasLease lease=null;
+            try
+            {
+                IPAddress ip=IPAddress.Parse(Config.BindIP);
+                if (!IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                 {
-                    server.ExclusiveAddressUse = true;
-                    server.Start(32); listener = server;
-                    new Thread(new ThreadStart(delegate { Accept(server); })) { IsBackground = true }.Start();
-                    journal.Add(Config.Name, "设备", "开始监听 " + Config.BindIP + ":" + Config.Port);
+                    var networks=LanNetwork.All();
+                    LanNetwork nic;
+                    if(String.IsNullOrEmpty(Config.AdapterId))
+                        nic=networks.FirstOrDefault(n=>n.Address.Equals(ip));
+                    else
+                    {
+                        var id=new Guid(Config.AdapterId).ToString("D");
+                        nic=networks.Where(n=>n.Id==id && n.Usable(ip))
+                            .OrderByDescending(n=>n.Prefix==Config.PrefixLength).ThenByDescending(n=>n.Prefix).FirstOrDefault();
+                        if(nic==null) throw new InvalidOperationException("所选网卡当前不可用，或设备 IP 已不在其子网内。请检查网卡连接和配置。");
+                    }
+                    if(nic!=null) lease=AliasLease.Acquire(nic,ip);
                 }
-                catch { server.Stop(); listener = null; throw; }
+                lock(gate)
+                {
+                    if(attempt!=generation) return;
+                    var server=new TcpListener(ip,Config.Port);
+                    try
+                    {
+                        server.ExclusiveAddressUse=true; server.Start(32); listener=server;
+                        new Thread(new ThreadStart(delegate { Accept(server); })) { IsBackground = true }.Start();
+                        addressLease=lease; lease=null;
+                        journal.Add(Config.Name,"设备","开始监听 "+ip+":"+Config.Port+(addressLease!=null && addressLease.Created?"（临时设备 IP）":""));
+                    }
+                    catch { server.Stop(); listener=null; throw; }
+                }
+            }
+            finally
+            {
+                lock(gate) if(attempt==generation) preparing=false;
+                if(lease!=null) lease.Dispose();
             }
         }
         void Accept(TcpListener server)
@@ -115,15 +149,28 @@ namespace FieldSim
                 client.Close();
             }
         }
+        internal void Shutdown()
+        {
+            lock(gate) closed=true;
+            Stop();
+        }
         internal void Stop()
         {
+            AliasLease lease;
             lock (gate)
             {
+                generation++; preparing=false;
                 if (listener == null) return;
                 var server = listener; listener = null; server.Stop();
                 foreach (var client in clients) client.Close();
                 clients.Clear();
+                lease=addressLease; addressLease=null;
                 journal.Add(Config.Name, "设备", "已停止监听");
+            }
+            if(lease!=null)
+            {
+                try { lease.Dispose(); }
+                catch(Exception ex) { journal.Add(Config.Name,"异常","临时 IP 释放失败 · "+ex.Message); }
             }
         }
     }
