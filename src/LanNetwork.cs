@@ -167,7 +167,7 @@ namespace FieldSim
             }
         }
 
-        static EventWaitHandle Event(string name)
+        internal static EventWaitHandle Event(string name)
         {
             var security = new EventWaitHandleSecurity();
             using (var identity = WindowsIdentity.GetCurrent())
@@ -178,7 +178,7 @@ namespace FieldSim
             var handle = new EventWaitHandle(false, EventResetMode.ManualReset, name, out created, security);
             if (created) return handle;
             handle.Close();
-            throw new InvalidOperationException("创建临时 IP 通信通道失败，请重试。");
+            throw new InvalidOperationException("创建辅助进程通信通道失败，请重试。");
         }
         static void Launch(LanNetwork nic, IPAddress ip, Shared shared)
         {

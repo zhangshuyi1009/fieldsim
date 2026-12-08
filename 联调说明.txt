@@ -1,4 +1,4 @@
-FieldSim 工业设备仿真器 1.3
+FieldSim 工业设备仿真器 1.4
 
 启动
 双击 FieldSim.exe 即可打开中文桌面工作台。推荐 Windows 10 或 11，使用系统的 .NET Framework 4.8。新版沿用已有设备和点位配置。界面按 Windows 系统 DPI 排版，设备名称、IP、实时值和日志使用较大字号。
@@ -7,6 +7,20 @@ FieldSim 工业设备仿真器 1.3
 
   循环水泵站      Modbus TCP    127.0.0.1:502     Unit ID 1
   输送线控制柜    FINS/TCP      127.0.0.1:9600    服务端节点 10
+
+经典 S7 与 WinCC 的地址示例
+1. 在「设备总览 → 添加设备」选择 Siemens S7。本机测试选手动网卡、127.0.0.1、TCP 102、机架 0、CPU 插槽 2。跨电脑时使用可从 WinCC 访问的设备 IP。
+2. 添加普通点 Pump.Speed，区域 DB，地址 DB1.DBW0，初始值 1200。添加报警点 Pump.Alarm，区域 DB，地址 DB1.DBX2.0，初始值 False。保存并启动设备。
+3. WinCC 经典版在 SIMATIC S7 Protocol Suite 的 TCP/IP 通道中新建连接，目标 IP 与 FieldSim 一致，Rack Number 填 0，Slot Number 填 2。普通变量选无符号 16 位、数据块 DB 1、字节偏移 0。报警变量选二进制、DB 1、字节 2、位 0。
+4. 在 WinCC 写入速度 1350 并置位报警，然后打开 FieldSim 的「数据监视」。也可在监视页清除报警，再观察 WinCC。M、I、Q 区可使用 MW4、I2.0、QW6 等绝对地址。每个已配置的区从字节 0 延伸到最高点所在的完整字，中间空字节初值为 0，支持驱动合并读块。越界请求会在日志中显示区域、偏移、长度和返回码。
+5. 此设备提供经典 ISO-on-TCP 的 S7 连接协商、Read Var 和 Write Var，用于 S7-300/400 风格的绝对地址通信。S7commPlus、优化数据块、PLC 程序下载和 CPU 诊断服务不在此版本范围。
+
+OPC DA 与 WinCC 的点位示例（同一台 Windows 电脑）
+1. 选择「添加设备 → OPC DA」。复制配置页的本机服务名 ProgID，它由设备标识生成，修改设备名称或重启后仍可复用。普通点的 Item ID 填 Pump.Speed，初值 1200；添加报警点并命名 Pump.Alarm，初值 False。保存并启动。
+2. 在同一登录用户下运行 OPC DA 客户端，服务器位置选本机，输入刚复制的 ProgID。WinCC 经典版使用 OPC 通道下的 OPC DA 连接，在可手动输入服务名的界面填 ProgID。对于要求从服务器列表选择的客户端，在设备配置中勾选「允许 OPCEnum 浏览」，重新启动设备并批准 Windows 系统目录注册授权，再刷新客户端列表。该选项在停止设备时释放本次目录条目。
+3. 浏览或手工添加 Pump.Speed（UInt16 / VT_UI2）和 Pump.Alarm（Boolean / VT_BOOL）。点位名称就是完整的 Item ID。写入 1350 和 True 后，两端应看到相同的值；用活动组订阅报警可接收变化通知。每组最快更新周期 100 ms。
+4. FieldSim 使用 32 位 OPC Classic Core Components 的 DA 代理。64 位客户端还需要匹配其位数的组件。服务器未出现时先确认设备已启动、复制的 ProgID 正确、客户端和 FieldSim 的登录用户与权限级别一致。遇到未知点位时，日志会列出收到的 Item ID 和 HRESULT（例如 0xC0040007）。
+5. 本版验证的是本机 OPC DA 进程间通信。跨机 DCOM 和以其他系统账号运行的 WinCC Runtime 需要现场确认账号及 DCOM 设置。此程序不会修改系统 DCOM 权限。
 
 本机 Modbus 测试
 1. 在「设备总览」中启动「循环水泵站」。
@@ -63,6 +77,10 @@ BOOL 报警点
 本目录的 src 包含 C# 源代码。安装有 .NET Framework 4.x 编译器的 Windows 电脑可双击 build.cmd 重新生成 FieldSim.exe。
 
 参考资料
+Siemens《WinCC V8.1 — Configurations and Communication, Part 2》，SIMATIC S7 Protocol Suite / TCP/IP 通道
+https://support.industry.siemens.com/cs/attachments/109986381/WinCC_Communication_Part2_en-US_en-US.pdf#page=266
+OPC Foundation，OPC Classic
+https://opcfoundation.org/about/opc-technologies/opc-classic/
 Siemens《SIMATIC HMI WinCC V8.1 — Configurations and Communication, Part 2》，Modbus TCPIP 一章
 https://cache.industry.siemens.com/dl/files/218/109990218/att_1333144/v1/WinCC_Communication_Part2_en-US_en-US.pdf#page=60
 Modbus Application Protocol Specification V1.1b3

@@ -1,5 +1,17 @@
 # FieldSim 改动记录
 
+## v1.4.0 · 2026-12-08 · Siemens S7 与 OPC DA 模拟设备
+
+经典 S7 支持 ISO-on-TCP 握手、PDU 协商、单项和多项 Read Var / Write Var。可配置 DB、M、I、Q 区的 16 位字与 BOOL 报警，同一字节内的位共享运行时数据。地址错误会记录客户端、存储区、偏移、返回码和请求数据。
+
+OPC DA 为每台设备提供独立 ProgID。客户端可浏览点位和属性、同步或异步读写 UInt16 与 BOOL，并订阅数据变化。支持按需临时注册 OPCEnum 系统目录。联调说明增加了两种协议的 WinCC 连接和地址填写示例。
+
+已用独立 NodeS7 客户端连续完成 20 轮字和位读写。OPC Foundation 32 位 COM 客户端在单独进程中验证了按 ProgID 连接、浏览、属性、同步及异步读写、未知 Item ID 的 HRESULT，以及从 False 到 True 的订阅通知。两个协议的写入值均显示在发布程序的监视页。已回归 Modbus/FINS 报警、地址错误和旧版界面流程。系统目录注册及清理逻辑经过隔离注册表测试；管理员授权后的 OPCEnum 整机发现、现场 WinCC Runtime 和跨机 DCOM 尚待现场验证。
+
+[Windows 发布包](releases/FieldSim-v1.4.0-Windows.zip) · SHA-256
+
+7706a92f319ba9f9db759bfe0b34227918485919c9b3f3b9bca45ceb3c30c931
+
 ## v1.3.0 · 2026-12-08 · WinCC 地址错误诊断
 
 Modbus TCP 和 FINS/TCP 请求失败时，记录客户端与设备端点、协议错误码、可解析的请求字段和原始请求数据。连续地址不完整时显示首个缺失地址。Modbus 站号不匹配时列出实际站号和设备站号；若已配置的地址疑似使用了五位寄存器编号，提示相应的零基偏移。

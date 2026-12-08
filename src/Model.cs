@@ -24,7 +24,9 @@ namespace FieldSim
     public class DeviceConfig
     {
         public string Id = Guid.NewGuid().ToString("N"), Name = "", Protocol = "Modbus TCP", BindIP = "127.0.0.1";
-        public int Port = 502, UnitId = 1, FinsNode = 10;
+        public int Port = 502, UnitId = 1, FinsNode = 10, S7Slot = 2;
+        internal string Endpoint { get { return Protocol == OpcDevice.Protocol ? OpcDevice.ProgId(Id) : BindIP + ":" + Port; } }
+        public bool OpcCatalogEnabled;
         public string AdapterId = "";
         public int PrefixLength;
         public List<PointConfig> Points = new List<PointConfig>();
@@ -71,7 +73,8 @@ namespace FieldSim
                 IPAddress ip;
                 Guid adapter;
                 if (d == null || String.IsNullOrWhiteSpace(d.Id) || !ids.Add(d.Id) || String.IsNullOrWhiteSpace(d.Name)
-                    || (d.Protocol != "Modbus TCP" && d.Protocol != "FINS/TCP")
+                    || (d.Protocol != "Modbus TCP" && d.Protocol != "FINS/TCP" && d.Protocol != S7Memory.Protocol && d.Protocol != OpcDevice.Protocol)
+                    || (d.Protocol == S7Memory.Protocol && (d.S7Slot < 0 || d.S7Slot > 31))
                     || !IPAddress.TryParse(d.BindIP, out ip) || ip.AddressFamily != AddressFamily.InterNetwork
                     || (!String.IsNullOrEmpty(d.AdapterId) && (!Guid.TryParse(d.AdapterId,out adapter) || d.PrefixLength<0 || d.PrefixLength>32))
                     || d.Port < 1 || d.Port > 65535 || d.UnitId < 0 || d.UnitId > 255 || d.FinsNode < 1 || d.FinsNode > 254 || d.Points == null)
@@ -82,6 +85,18 @@ namespace FieldSim
 
         internal static void ValidatePoints(string protocol, IEnumerable<PointConfig> points)
         {
+            if (points == null) throw new InvalidDataException("点位列表无效。");
+            if (protocol == S7Memory.Protocol) { new S7Memory(points); return; }
+            if (protocol == OpcDevice.Protocol)
+            {
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var indexes = new HashSet<int>();
+                foreach (var p in points)
+                    if (p == null || String.IsNullOrWhiteSpace(p.Name) || !names.Add(p.Name) || p.Area != "ITEM" ||
+                        !indexes.Add(p.Address) || p.Address < 0 || p.Bit != 0 || p.Value < 0 || p.Value > (p.IsAlarm ? 1 : 65535))
+                        throw new InvalidDataException("OPC Item ID 必须填写且唯一，请检查初值和点位类型。");
+                return;
+            }
             if (protocol != "Modbus TCP" && protocol != "FINS/TCP") throw new InvalidDataException("未知设备协议。");
             if (points == null) throw new InvalidDataException("点位列表无效。");
             bool modbus = protocol == "Modbus TCP";
@@ -142,8 +157,10 @@ namespace FieldSim
     {
         readonly object gate = new object();
         readonly Dictionary<string, Dictionary<int, ushort>> memory = new Dictionary<string, Dictionary<int, ushort>>();
+        internal readonly S7Memory S7;
         internal DeviceMemory(DeviceConfig cfg)
         {
+            if (cfg.Protocol == S7Memory.Protocol) { S7 = new S7Memory(cfg.Points); return; }
             ConfigStore.ValidatePoints(cfg.Protocol, cfg.Points);
             foreach (var p in cfg.Points)
             {
@@ -161,15 +178,25 @@ namespace FieldSim
         public bool TryReadPoint(PointConfig point, out ushort value)
         {
             value = 0;
+            if (S7 != null && point != null)
+            {
+                var bytes = new byte[point.IsAlarm ? 1 : 2];
+                if (!S7.Transfer(point.Area, point.Address, point.IsAlarm ? point.Bit : -1, bytes, false)) return false;
+                value = (ushort)(point.IsAlarm ? bytes[0] : bytes[0] * 256 + bytes[1]);
+                return true;
+            }
             ushort[] words;
             if (point == null || !TryRead(point.Area, point.Address, 1, out words)) return false;
-            value = point.IsAlarm && point.Area != "COIL" ? (ushort)((words[0] >> point.Bit) & 1) : words[0];
+            value = point.IsAlarm && point.Area != "COIL" && point.Area != "ITEM" ? (ushort)((words[0] >> point.Bit) & 1) : words[0];
             return true;
         }
         public bool TryWritePoint(PointConfig point, ushort value)
         {
             if (point == null || (point.IsAlarm && value > 1)) return false;
-            if (point.IsAlarm && point.Area != "COIL")
+            if (S7 != null)
+                return S7.Transfer(point.Area, point.Address, point.IsAlarm ? point.Bit : -1,
+                    point.IsAlarm ? new[] { (byte)value } : new[] { (byte)(value >> 8), (byte)value }, true);
+            if (point.IsAlarm && point.Area != "COIL" && point.Area != "ITEM")
                 return TryWriteBits(point.Area, point.Address, point.Bit, new[] { value != 0 });
             return TryWrite(point.Area, point.Address, new[] { value });
         }

@@ -6,8 +6,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("FieldSim 工业设备仿真器")]
 [assembly: AssemblyProduct("FieldSim")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 namespace FieldSim
 {
@@ -17,6 +17,8 @@ namespace FieldSim
         static int Main(string[] args)
         {
             if(args.Length>0 && args[0]=="--lan-helper") return AliasHelper.Run(args);
+            if(args.Length>0 && args[0]=="--opc-catalog") return OpcCatalog.Run(args);
+            if(args.Length>0 && args[0]=="--opc-embedding") return 1; // Devices are explicitly started from the workbench.
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool first;

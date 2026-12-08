@@ -16,7 +16,7 @@ namespace FieldSim
         readonly Panel rail = new Panel(), desk = new Panel();
         readonly RailButton[] nav = { new RailButton("设备总览","devices"),new RailButton("数据监视","monitor"),new RailButton("通信日志","logs") };
         readonly Label heading=Palette.Label("",21,Palette.Ink,true), sub=Palette.Label("",10.5f,Palette.Muted);
-        readonly Label railFoot=Palette.Label("FieldSim    /    v1.3",10,Color.FromArgb(193,213,216));
+        readonly Label railFoot=Palette.Label("FieldSim    /    v1.4",10,Color.FromArgb(193,213,216));
         readonly FlatAction lastFault=new FlatAction("查看最近错误",Color.FromArgb(255,234,224),Color.FromArgb(130,49,26),Color.Transparent,null);
         readonly ToolTip errorTip=new ToolTip {AutoPopDelay=20000};
         LogEntry shownError;
@@ -100,7 +100,7 @@ namespace FieldSim
             pages[0].Controls.AddRange(new Control[]{deviceCard,recentCard});
             deviceCard.Controls.AddRange(new Control[]{listTitle,remove,devices,noDevices});
             devices.Col("name","设备名称",132); devices.Col("proto","通信协议",105);
-            devices.Col("endpoint","监听地址",149); devices.Col("count","点数",50);
+            devices.Col("endpoint","地址 / ProgID",149); devices.Col("count","点数",50);
             devices.Col("state","状态",90); devices.Col("edit","",52); devices.Col("run","",52);
             devices.Columns[0].DefaultCellStyle.Font=Palette.Font(11,true);
             foreach(int i in new[]{5,6})
@@ -232,7 +232,7 @@ namespace FieldSim
             devices.Rows.Clear(); picker.Items.Clear();
             foreach(var h in hosts)
             {
-                var d=h.Config; int index=devices.Rows.Add(d.Name,d.Protocol,d.BindIP+":"+d.Port,d.Points.Count,h.Running?"运行中":"已停止","配置",h.Running?"停止":"启动");
+                var d=h.Config; int index=devices.Rows.Add(d.Name,d.Protocol,d.Endpoint,d.Points.Count,h.Running?"运行中":"已停止","配置",h.Running?"停止":"启动");
                 devices.Rows[index].Tag=h; picker.Items.Add(d);
                 if(d.Id==selectId) devices.CurrentCell=devices.Rows[index].Cells[0];
             }
@@ -263,6 +263,8 @@ namespace FieldSim
         }
         static string PointAddress(PointConfig pt)
         {
+            if(pt.Area=="ITEM") return pt.Name;
+            if(S7Memory.IsDB(pt.Area) || pt.Area=="M" || pt.Area=="I" || pt.Area=="Q") return S7Memory.Address(pt);
             return pt.IsAlarm && pt.Area!="COIL"?pt.Address+"."+pt.Bit.ToString("D2"):pt.Address.ToString();
         }
         static void FormatAlarm(object sender,DataGridViewCellFormattingEventArgs e)
@@ -335,7 +337,7 @@ namespace FieldSim
             bool stopping=h.Running;
             try
             {
-                if(h.Config.BindIP=="127.0.0.1" || h.Config.BindIP=="0.0.0.0")
+                if(!h.Config.OpcCatalogEnabled && (h.Config.BindIP=="127.0.0.1" || h.Config.BindIP=="0.0.0.0"))
                 {
                     if(stopping) h.Stop(); else h.Start();
                 }
@@ -351,7 +353,7 @@ namespace FieldSim
                     ex.SocketErrorCode==SocketError.AddressNotAvailable?"监听 IP 当前不可用。请在设备配置中选择网卡，并填写该网段的设备 IP。":ex.Message;
                 journal.Add(h.Config.Name,"异常",msg); if(!IsDisposed) Info(msg,"设备操作失败");
             }
-            catch(Exception ex){ journal.Add(h.Config.Name,"异常",ex.Message); if(!IsDisposed) Info(ex.Message,"设备操作失败"); }
+            catch(Exception ex){ journal.Add(h.Config.Name,"异常",ex.ToString()); if(!IsDisposed) Info(ex.ToString(),"设备操作失败"); }
             finally { transitions.Remove(h); if(!IsDisposed && !Disposing) RefreshLive(); }
         }
         void Edit(DeviceHost host)

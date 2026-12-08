@@ -25,6 +25,9 @@ namespace FieldSim
         private readonly ComboBox ip = new ComboBox();
         private readonly NumericUpDown port = new NumericUpDown();
         private readonly NumericUpDown station = new NumericUpDown();
+        private readonly TextBox progIdBox = new TextBox { ReadOnly=true };
+        private readonly CheckBox publishOpc = new CheckBox { Text="允许 OPCEnum 浏览（启动时授权）", AutoSize=true };
+        private readonly Label adapterLabel = new Label(), ipLabel = new Label();
         private readonly Label stationLabel = new Label();
         private readonly Label addressHint = new Label();
         private readonly Label networkHint = new Label();
@@ -93,20 +96,22 @@ namespace FieldSim
             layout.Controls.Add(BuildPointsPanel(), 0, 3);
             layout.Controls.Add(BuildFooter(), 0, 4);
 
-            string current = initial != null && initial.Protocol == Fins ? Fins : Modbus;
+            string current = initial == null ? Modbus : initial.Protocol;
             deviceName.Text = initial == null ? "仿真设备" : initial.Name;
+            publishOpc.Checked = initial != null && initial.OpcCatalogEnabled;
+            progIdBox.Text = OpcDevice.ProgId(id);
             PopulateAdapters(initial);
             ip.TextChanged += delegate { error.Text = String.Empty; };
             if (initial != null)
             {
                 ProtocolDraft existing = DefaultDraft(current);
                 existing.Port = initial.Port > 0 && initial.Port <= 65535 ? initial.Port : existing.Port;
-                existing.Station = current == Modbus ? initial.UnitId : initial.FinsNode;
+                existing.Station = current == Modbus ? initial.UnitId : current == S7Memory.Protocol ? initial.S7Slot : initial.FinsNode;
                 existing.Rows.Clear();
                 if (initial.Points != null)
                     foreach (PointConfig point in initial.Points)
-                        existing.Rows.Add(new[] { point.Name, point.Area,
-                            AddressText(point.Address, point.Bit, point.IsAlarm && current == Fins),
+                        existing.Rows.Add(new[] { point.Name, current == S7Memory.Protocol && S7Memory.IsDB(point.Area) ? "DB" : point.Area,
+                            current == S7Memory.Protocol ? S7Memory.Address(point) : AddressText(point.Address, point.Bit, point.IsAlarm && current == Fins),
                             point.IsAlarm ? (point.Value != 0).ToString() : point.Value.ToString(CultureInfo.InvariantCulture),
                             point.IsAlarm ? Alarm : Normal });
                 drafts[current] = existing;
@@ -185,7 +190,7 @@ namespace FieldSim
                 panel.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             protocol.DropDownStyle = ComboBoxStyle.DropDownList;
-            protocol.Items.AddRange(new object[] { Modbus, Fins });
+            protocol.Items.AddRange(new object[] { Modbus, Fins, S7Memory.Protocol, OpcDevice.Protocol });
             deviceName.MaxLength = 80;
             port.Minimum = 1;
             port.Maximum = 65535;
@@ -195,10 +200,13 @@ namespace FieldSim
             adapter.DropDownStyle = ComboBoxStyle.DropDownList;
             AddField(panel, 0, 0, 1, "设备名称", deviceName, new Label());
             AddField(panel, 1, 0, 1, "通信协议", protocol, new Label());
-            AddField(panel, 0, 2, 1, "网络适配器", adapter, new Label());
-            AddField(panel, 1, 2, 1, "设备 IP（可输入）", ip, new Label());
+            AddField(panel, 0, 2, 1, "网络适配器", adapter, adapterLabel);
+            AddField(panel, 1, 2, 1, "设备 IP（可输入）", ip, ipLabel);
             AddField(panel, 0, 4, 1, "TCP 端口", port, new Label());
             AddField(panel, 1, 4, 1, "站号", station, stationLabel);
+            // Alternate controls use the adapter/IP fields' cells for a COM device.
+            progIdBox.Dock=DockStyle.Top; progIdBox.Margin=adapter.Margin;
+            publishOpc.Dock=DockStyle.Top; publishOpc.Margin=ip.Margin;
             networkHint.ForeColor = Muted;
             networkHint.Font = new Font(Font.FontFamily, 9.5f);
             networkHint.Dock = DockStyle.Fill;
@@ -445,12 +453,12 @@ namespace FieldSim
             return panel;
         }
 
-        private static string DefaultArea(string kind) { return kind == Modbus ? "HR" : "DM"; }
+        private static string DefaultArea(string kind) { return kind == S7Memory.Protocol ? "DB" : kind == OpcDevice.Protocol ? "ITEM" : kind == Modbus ? "HR" : "DM"; }
 
         private static ProtocolDraft DefaultDraft(string kind)
         {
-            ProtocolDraft draft = new ProtocolDraft { Port = kind == Modbus ? 502 : 9600, Station = 1 };
-            draft.Rows.Add(new[] { "数据点 1", DefaultArea(kind), "0", "0", Normal });
+            ProtocolDraft draft = new ProtocolDraft { Port = kind == S7Memory.Protocol ? 102 : kind == Modbus ? 502 : 9600, Station = kind == S7Memory.Protocol ? 2 : 1 };
+            draft.Rows.Add(new[] { kind == OpcDevice.Protocol ? "Pump.Speed" : "数据点 1", DefaultArea(kind), kind == S7Memory.Protocol ? "DB1.DBW0" : "0", "0", Normal });
             return draft;
         }
 
@@ -473,18 +481,38 @@ namespace FieldSim
                 : new[] { "DM", "CIO", "WR", "HRF", "AR" };
             string[] names = modbus ? new[] { "COIL · 线圈", "DI · 离散输入", "HR · 保持寄存器", "IR · 输入寄存器" }
                 : new[] { "DM · 数据存储区", "CIO · 通道区", "WR · 工作区", "HR · 保持区", "AR · 辅助区" };
+            bool s7 = kind == S7Memory.Protocol, opc = kind == OpcDevice.Protocol;
+            if (s7) { codes = new[] { "DB", "M", "I", "Q" }; names = new[] { "DB · 数据块", "M · 标志", "I · 输入", "Q · 输出" }; }
+            if (opc) { codes = new[] { "ITEM" }; names = new[] { "OPC Item" }; }
+            grid.Columns[0].HeaderText = opc ? "Item ID（点名）" : "点位名称";
+            grid.Columns[2].Visible = grid.Columns[1].Visible = !opc;
+            adapter.Enabled = ip.Enabled = port.Enabled = station.Enabled = !opc;
+            var networkPanel=(TableLayoutPanel)adapterLabel.Parent;
+            adapter.Visible=ip.Visible=!opc;
+            if(opc){
+                networkPanel.Controls.Remove(adapter); networkPanel.Controls.Remove(ip);
+                networkPanel.Controls.Add(progIdBox,0,3); networkPanel.Controls.Add(publishOpc,1,3);
+            }else if(progIdBox.Parent!=null){
+                networkPanel.Controls.Remove(progIdBox); networkPanel.Controls.Remove(publishOpc);
+                networkPanel.Controls.Add(adapter,0,3); networkPanel.Controls.Add(ip,1,3);
+            }
+            adapterLabel.Text=opc?"本机服务名（ProgID，可复制）":"网络适配器";
+            ipLabel.Text=opc?"系统服务器目录":"设备 IP（可输入）";
+            networkHint.Visible = !opc;
             List<KeyValuePair<string, string>> areas = new List<KeyValuePair<string, string>>();
             for (int i = 0; i < codes.Length; i++) areas.Add(new KeyValuePair<string, string>(codes[i], names[i]));
             areaColumn.DataSource = areas;
             ProtocolDraft draft;
             if (!drafts.TryGetValue(kind, out draft)) draft = DefaultDraft(kind);
             port.Value = draft.Port;
-            station.Minimum = modbus ? 0 : 1;
-            station.Maximum = modbus ? 255 : 254;
+            station.Minimum = modbus || s7 ? 0 : 1;
+            station.Maximum = s7 ? 31 : modbus ? 255 : 254;
             station.Value = Math.Max((int)station.Minimum, Math.Min((int)station.Maximum, draft.Station));
-            stationLabel.Text = modbus ? "站号（Unit ID）" : "服务端节点号";
+            stationLabel.Text = s7 ? "CPU 插槽（机架 0）" : modbus ? "站号（Unit ID）" : "服务端节点号";
             addressHint.Text = modbus ? "地址填从 0 开始的报文偏移。第一个保持寄存器填 HR 0，对应 WinCC 六位 4x 地址 400001。"
                 : "普通点填字地址，如 100。报警点填“字.位”，如 100.03 表示第 100 字的第 3 位（0～15）。";
+            if (s7) addressHint.Text = "输入绝对地址，例如字 DB1.DBW0、位 DB1.DBX2.0、标志字 MW4 或位 M6.1。";
+            if (opc) addressHint.Text = "在客户端选择 OPC DA，复制上方 ProgID。点位名称即 Item ID，普通点为 UInt16，报警点为 BOOL。";
             foreach (string[] row in draft.Rows) AppendRow(row);
             error.Text = String.Empty;
         }
@@ -520,6 +548,12 @@ namespace FieldSim
             areaCell.DisplayStyle = fixedArea ? DataGridViewComboBoxDisplayStyle.Nothing : DataGridViewComboBoxDisplayStyle.DropDownButton;
             string initial = Cell(row, 3), addr = Cell(row, 2);
             int word, bit;
+            PointConfig converted;
+            if (activeProtocol == S7Memory.Protocol && S7Memory.Parse(Cell(row, 1), addr, !alarm, out converted))
+            {
+                converted.IsAlarm = alarm; converted.Bit = 0;
+                row.Cells[2].Value = S7Memory.Address(converted);
+            }
             if (alarm && !(row.Cells[3] is DataGridViewComboBoxCell))
             {
                 var choice = new DataGridViewComboBoxCell { FlatStyle = FlatStyle.Flat };
@@ -557,6 +591,31 @@ namespace FieldSim
             grid.EndEdit();
             string area = grid.CurrentRow == null ? DefaultArea(activeProtocol) : Cell(grid.CurrentRow, 1);
             if (String.IsNullOrEmpty(area)) area = DefaultArea(activeProtocol);
+            if (activeProtocol == S7Memory.Protocol || activeProtocol == OpcDevice.Protocol)
+            {
+                string address = "0";
+                if (activeProtocol == S7Memory.Protocol)
+                {
+                    PointConfig p;
+                    string bank = area == "DB" ? "DB1" : area;
+                    if (grid.CurrentRow != null && S7Memory.Parse(area, Cell(grid.CurrentRow,2), Cell(grid.CurrentRow,4)==Alarm, out p)) bank = p.Area;
+                    var occupied = new HashSet<int>();
+                    foreach (DataGridViewRow row in grid.Rows)
+                        if (S7Memory.Parse(Cell(row,1), Cell(row,2), Cell(row,4)==Alarm, out p) && p.Area==bank)
+                        { occupied.Add(p.Address); if (!p.IsAlarm) occupied.Add(p.Address+1); }
+                    int next = 0;
+                    while(next < 65536 && (occupied.Contains(next) || (!alarm && occupied.Contains(next+1)))) next += alarm ? 1 : 2;
+                    if(next > (alarm ? 65535 : 65534)) { error.Text="该区域没有可用地址。"; return; }
+                    address = S7Memory.Address(new PointConfig { Area=bank, Address=next, IsAlarm=alarm });
+                }
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (DataGridViewRow row in grid.Rows) usedNames.Add(Cell(row,0));
+                int suffix=grid.Rows.Count+1; string pointName;
+                do { pointName=(activeProtocol == OpcDevice.Protocol ? (alarm ? "Alarm." : "Tag.") : (alarm ? "报警点 " : "数据点 ")) + suffix++; } while(usedNames.Contains(pointName));
+                int indexNew=AppendRow(new[]{pointName, area, address, alarm ? "False" : "0", alarm ? Alarm : Normal});
+                grid.CurrentCell=grid.Rows[indexNew].Cells[0]; grid.Focus(); grid.BeginEdit(true);
+                return;
+            }
             if (alarm && activeProtocol == Modbus) area = "COIL";
             bool withBit = alarm && activeProtocol == Fins;
             int capacity = withBit ? 65536 * 16 : 65536;
@@ -629,9 +688,10 @@ namespace FieldSim
             grid.EndEdit();
             string name = deviceName.Text.Trim();
             if (name.Length == 0) { error.Text = "请填写设备名称。"; deviceName.Focus(); return; }
-            string bindIP = ip.Text.Trim();
+            bool opc = activeProtocol == OpcDevice.Protocol;
+            string bindIP = opc ? "127.0.0.1" : ip.Text.Trim();
             if (!IsIPv4(bindIP)) { error.Text = "请输入有效的 IPv4 地址，例如 192.168.1.10。"; ip.Focus(); return; }
-            if (!ValidateBinding(IPAddress.Parse(bindIP))) return;
+            if (!opc && !ValidateBinding(IPAddress.Parse(bindIP))) return;
             List<PointConfig> points = new List<PointConfig>();
             var areas = (List<KeyValuePair<string, string>>)areaColumn.DataSource;
             foreach (DataGridViewRow row in grid.Rows)
@@ -644,7 +704,14 @@ namespace FieldSim
                 bool alarm = type == Alarm;
                 bool withBit = alarm && activeProtocol == Fins;
                 int address, bit, value;
-                if (!ParseAddress(Cell(row, 2), withBit, out address, out bit))
+                if (activeProtocol == S7Memory.Protocol)
+                {
+                    PointConfig parsed;
+                    if (!S7Memory.Parse(area, Cell(row,2), alarm, out parsed)) { PointError(row,2,"的 S7 地址与区域或点位类型不匹配。例如 DB1.DBW0 或 DB1.DBX2.0。"); return; }
+                    area=parsed.Area; address=parsed.Address; bit=parsed.Bit;
+                }
+                else if (opc) { address=points.Count; bit=0; }
+                else if (!ParseAddress(Cell(row, 2), withBit, out address, out bit))
                 { PointError(row, 2, withBit ? "的地址须为“字.位”，字为 0～65535，位为 0～15。" : "的地址须为 0～65535 的整数。"); return; }
                 int limit = area == "COIL" || area == "DI" ? 1 : 65535;
                 if (alarm)
@@ -663,9 +730,11 @@ namespace FieldSim
             LanNetwork selected = adapter.SelectedItem as LanNetwork;
             bool offline = ReferenceEquals(adapter.SelectedItem, offlineEntry);
             Result = new DeviceConfig { Id = id, Name = name, Protocol = activeProtocol, BindIP = bindIP,
-                AdapterId = selected == null ? (offline ? initialConfig.AdapterId : "") : selected.Id,
-                PrefixLength = selected == null ? (offline ? initialConfig.PrefixLength : 0) : selected.Prefix,
+                AdapterId = opc ? "" : selected == null ? (offline ? initialConfig.AdapterId : "") : selected.Id,
+                PrefixLength = opc ? 0 : selected == null ? (offline ? initialConfig.PrefixLength : 0) : selected.Prefix,
                 Port = (int)port.Value, UnitId = activeProtocol == Modbus ? (int)station.Value : 1,
+                OpcCatalogEnabled = opc && publishOpc.Checked,
+                S7Slot = activeProtocol == S7Memory.Protocol ? (int)station.Value : 2,
                 FinsNode = activeProtocol == Fins ? (int)station.Value : 1, Points = points };
             DialogResult = DialogResult.OK;
             Close();

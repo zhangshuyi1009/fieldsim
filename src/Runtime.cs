@@ -43,13 +43,14 @@ namespace FieldSim
         readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
         readonly EventLog journal;
         TcpListener listener;
+        OpcDevice opc;
         AliasLease addressLease;
         int generation;
         bool preparing, closed;
         internal readonly DeviceConfig Config;
         internal readonly DeviceMemory Memory;
-        internal bool Running { get { lock (gate) return listener != null; } }
-        internal int Connections { get { lock (gate) return clients.Count; } }
+        internal bool Running { get { lock (gate) return listener != null || opc != null; } }
+        internal int Connections { get { lock (gate) return opc == null ? clients.Count : opc.Connections; } }
         internal DeviceHost(DeviceConfig cfg, EventLog journal)
         {
             Config = cfg; Memory = new DeviceMemory(cfg); this.journal = journal;
@@ -59,12 +60,21 @@ namespace FieldSim
             int attempt;
             lock (gate)
             {
-                if (closed || listener != null || preparing) return;
+                if (closed || opc != null || listener != null || preparing) return;
                 preparing=true; attempt=++generation;
             }
             AliasLease lease=null;
             try
             {
+                if(Config.Protocol==OpcDevice.Protocol)
+                {
+                    var starting=new OpcDevice(Config,Memory,journal);
+                    try {
+                        starting.Start();
+                        lock(gate)if(attempt==generation){opc=starting;starting=null;}
+                    } finally { if(starting!=null)starting.Dispose(); }
+                    return;
+                }
                 IPAddress ip=IPAddress.Parse(Config.BindIP);
                 if (!IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                 {
@@ -140,6 +150,7 @@ namespace FieldSim
                     Action<string> trace = delegate(string msg) { journal.Add(Config.Name, "通信", msg); };
                     Action<string> error=delegate(string msg) { journal.Add(Config.Name,"异常",msg+"\r\n"+context); };
                     if (Config.Protocol == "Modbus TCP") ModbusProtocol.Serve(stream, Config, Memory, trace,error);
+                    else if (Config.Protocol == S7Memory.Protocol) S7Protocol.Serve(stream, Config, Memory.S7, trace,error);
                     else FinsProtocol.Serve(stream, Config, Memory, trace,error);
                 }
             }
@@ -163,6 +174,13 @@ namespace FieldSim
         }
         internal void Stop()
         {
+            if(Config.Protocol==OpcDevice.Protocol)
+            {
+                OpcDevice stopping;
+                lock(gate) { generation++; preparing=false; stopping=opc; opc=null; }
+                if(stopping!=null)stopping.Dispose();
+                return;
+            }
             AliasLease lease;
             lock (gate)
             {
