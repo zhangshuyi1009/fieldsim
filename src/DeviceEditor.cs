@@ -11,6 +11,8 @@ namespace FieldSim
     {
         private const string Modbus = "Modbus TCP";
         private const string Fins = "FINS/TCP";
+        private const string Normal = "普通点";
+        private const string Alarm = "报警 BOOL";
         private static readonly Color Ink = Color.FromArgb(33, 51, 61);
         private static readonly Color Muted = Color.FromArgb(62, 82, 91);
         private static readonly Color Accent = Color.FromArgb(8, 127, 117);
@@ -104,8 +106,9 @@ namespace FieldSim
                 if (initial.Points != null)
                     foreach (PointConfig point in initial.Points)
                         existing.Rows.Add(new[] { point.Name, point.Area,
-                            point.Address.ToString(CultureInfo.InvariantCulture),
-                            point.Value.ToString(CultureInfo.InvariantCulture) });
+                            AddressText(point.Address, point.Bit, point.IsAlarm && current == Fins),
+                            point.IsAlarm ? (point.Value != 0).ToString() : point.Value.ToString(CultureInfo.InvariantCulture),
+                            point.IsAlarm ? Alarm : Normal });
                 drafts[current] = existing;
             }
             protocol.SelectedIndexChanged += delegate { ChangeProtocol(); };
@@ -327,11 +330,14 @@ namespace FieldSim
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
             Panel toolbar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             Label heading = Caption("数据地址", 12f, true);
-            FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 190,
+            FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 302,
                 Padding = new Padding(0, 4, 0, 0), WrapContents = false };
             Button add = ButtonFor("添加点位", false);
+            Button alarm = ButtonFor("添加报警点", false);
+            alarm.Width = 103;
             Button remove = ButtonFor("删除点位", false);
             actions.Controls.Add(add);
+            actions.Controls.Add(alarm);
             actions.Controls.Add(remove);
             toolbar.Controls.Add(heading);
             toolbar.Controls.Add(actions);
@@ -369,11 +375,25 @@ namespace FieldSim
             areaColumn.FlatStyle = FlatStyle.Flat;
             areaColumn.DisplayMember = "Value";
             areaColumn.ValueMember = "Key";
-            AddColumn(new DataGridViewTextBoxColumn(), "点位名称", 31);
-            AddColumn(areaColumn, "存储区", 32);
-            AddColumn(new DataGridViewTextBoxColumn(), "地址", 17);
-            AddColumn(new DataGridViewTextBoxColumn(), "初始值", 20);
-            add.Click += delegate { AddPoint(); };
+            AddColumn(new DataGridViewTextBoxColumn(), "点位名称", 26);
+            AddColumn(areaColumn, "存储区", 28);
+            AddColumn(new DataGridViewTextBoxColumn(), "地址", 15);
+            AddColumn(new DataGridViewTextBoxColumn(), "初始值", 13);
+            var type = new DataGridViewComboBoxColumn { FlatStyle = FlatStyle.Flat };
+            type.Items.AddRange(Normal, Alarm);
+            AddColumn(type, "点位类型", 18);
+            type.DisplayIndex = 1;
+            grid.CurrentCellDirtyStateChanged += delegate
+            {
+                if (grid.IsCurrentCellDirty && grid.CurrentCell is DataGridViewComboBoxCell)
+                    grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            };
+            grid.CellValueChanged += delegate(object sender, DataGridViewCellEventArgs e)
+            {
+                if (e.ColumnIndex == 4 && e.RowIndex >= 0) ConfigureRow(grid.Rows[e.RowIndex]);
+            };
+            add.Click += delegate { AddPoint(false); };
+            alarm.Click += delegate { AddPoint(true); };
             remove.Click += delegate
             {
                 if (grid.CurrentRow != null)
@@ -430,7 +450,7 @@ namespace FieldSim
         private static ProtocolDraft DefaultDraft(string kind)
         {
             ProtocolDraft draft = new ProtocolDraft { Port = kind == Modbus ? 502 : 9600, Station = 1 };
-            draft.Rows.Add(new[] { "数据点 1", DefaultArea(kind), "0", "0" });
+            draft.Rows.Add(new[] { "数据点 1", DefaultArea(kind), "0", "0", Normal });
             return draft;
         }
 
@@ -443,7 +463,7 @@ namespace FieldSim
                 grid.EndEdit();
                 ProtocolDraft old = new ProtocolDraft { Port = (int)port.Value, Station = (int)station.Value };
                 foreach (DataGridViewRow row in grid.Rows)
-                    old.Rows.Add(new[] { Cell(row, 0), Cell(row, 1), Cell(row, 2), Cell(row, 3) });
+                    old.Rows.Add(new[] { Cell(row, 0), Cell(row, 1), Cell(row, 2), Cell(row, 3), Cell(row, 4) });
                 drafts[activeProtocol] = old;
             }
             grid.Rows.Clear();
@@ -463,9 +483,9 @@ namespace FieldSim
             station.Maximum = modbus ? 255 : 254;
             station.Value = Math.Max((int)station.Minimum, Math.Min((int)station.Maximum, draft.Station));
             stationLabel.Text = modbus ? "站号（Unit ID）" : "服务端节点号";
-            addressHint.Text = modbus ? "地址从 0 开始。保持寄存器 40001 对应 HR 0，线圈与离散输入的值为 0 或 1。"
-                : "按字配置地址，例如 D100 对应 DM 100。上位机可读写该字的第 0～15 位。";
-            foreach (string[] row in draft.Rows) grid.Rows.Add(row);
+            addressHint.Text = modbus ? "地址从 0 开始，HR 0 对应保持寄存器 40001。报警 BOOL 使用线圈地址。"
+                : "普通点填字地址，如 100。报警点填“字.位”，如 100.03 表示第 100 字的第 3 位（0～15）。";
+            foreach (string[] row in draft.Rows) AppendRow(row);
             error.Text = String.Empty;
         }
 
@@ -474,30 +494,111 @@ namespace FieldSim
             return Convert.ToString(row.Cells[index].Value, CultureInfo.InvariantCulture);
         }
 
-        private void AddPoint()
+        private static string AddressText(int word, int bit, bool withBit)
+        {
+            string address = word.ToString(CultureInfo.InvariantCulture);
+            return withBit ? address + "." + bit.ToString("D2", CultureInfo.InvariantCulture) : address;
+        }
+
+        private static bool ParseAddress(string text, bool withBit, out int word, out int bit)
+        {
+            word = 0;
+            bit = 0;
+            string[] parts = text.Trim().Split('.');
+            return parts.Length == (withBit ? 2 : 1)
+                && Int32.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out word) && word <= 65535
+                && (!withBit || (Int32.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out bit) && bit <= 15));
+        }
+
+        private void ConfigureRow(DataGridViewRow row)
+        {
+            bool alarm = Cell(row, 4) == Alarm;
+            bool fixedArea = alarm && activeProtocol == Modbus;
+            var areaCell = (DataGridViewComboBoxCell)row.Cells[1];
+            if (fixedArea) areaCell.Value = "COIL";
+            areaCell.ReadOnly = fixedArea;
+            areaCell.DisplayStyle = fixedArea ? DataGridViewComboBoxDisplayStyle.Nothing : DataGridViewComboBoxDisplayStyle.DropDownButton;
+            string initial = Cell(row, 3), addr = Cell(row, 2);
+            int word, bit;
+            if (alarm && !(row.Cells[3] is DataGridViewComboBoxCell))
+            {
+                var choice = new DataGridViewComboBoxCell { FlatStyle = FlatStyle.Flat };
+                choice.Items.AddRange("False", "True");
+                int value;
+                bool enabled = initial == "True" || (Int32.TryParse(initial, out value) && (value & 1) != 0);
+                choice.Value = enabled.ToString();
+                row.Cells[3] = choice;
+                if (activeProtocol == Fins && ParseAddress(addr, false, out word, out bit))
+                    row.Cells[2].Value = AddressText(word, 0, true);
+            }
+            else if (!alarm && row.Cells[3] is DataGridViewComboBoxCell)
+            {
+                int value = initial == "True" ? 1 : 0;
+                if (ParseAddress(addr, true, out word, out bit))
+                {
+                    row.Cells[2].Value = AddressText(word, 0, false);
+                    value <<= bit;
+                }
+                row.Cells[3] = new DataGridViewTextBoxCell { Value = value.ToString(CultureInfo.InvariantCulture) };
+            }
+        }
+
+        private int AppendRow(string[] fields)
+        {
+            int index = grid.Rows.Add(fields);
+            ConfigureRow(grid.Rows[index]);
+            // An unfinished address in a protocol draft must survive a round trip.
+            grid.Rows[index].Cells[2].Value = fields[2];
+            return index;
+        }
+
+        private void AddPoint(bool alarm)
         {
             grid.EndEdit();
             string area = grid.CurrentRow == null ? DefaultArea(activeProtocol) : Cell(grid.CurrentRow, 1);
             if (String.IsNullOrEmpty(area)) area = DefaultArea(activeProtocol);
-            int address = 0;
-            int selected;
-            if (grid.CurrentRow != null && Int32.TryParse(Cell(grid.CurrentRow, 2), out selected)
-                && selected >= 0 && selected < 65535) address = selected + 1;
+            if (alarm && activeProtocol == Modbus) area = "COIL";
+            bool withBit = alarm && activeProtocol == Fins;
+            int capacity = withBit ? 65536 * 16 : 65536;
+            int start = 0, word, bit;
+            if (grid.CurrentRow != null && Cell(grid.CurrentRow, 1) == area)
+            {
+                bool selectedBit = activeProtocol == Fins && Cell(grid.CurrentRow, 4) == Alarm;
+                if (ParseAddress(Cell(grid.CurrentRow, 2), selectedBit, out word, out bit))
+                    start = (withBit ? word * 16 + (selectedBit ? bit + 1 : 0) : word + 1) % capacity;
+            }
             HashSet<int> used = new HashSet<int>();
             foreach (DataGridViewRow row in grid.Rows)
             {
-                int number;
-                if (Cell(row, 1) == area && Int32.TryParse(Cell(row, 2), out number)
-                    && number >= 0 && number <= 65535) used.Add(number);
+                bool bitRow = activeProtocol == Fins && Cell(row, 4) == Alarm;
+                if (Cell(row, 1) != area || !ParseAddress(Cell(row, 2), bitRow, out word, out bit)) continue;
+                if (withBit && bitRow) used.Add(word * 16 + bit);
+                if (!withBit && !bitRow) used.Add(word);
             }
-            if (used.Count == 65536)
+            if (used.Count == capacity)
             {
                 error.Text = "该存储区的地址已全部使用。";
                 return;
             }
-            while (used.Contains(address)) address = (address + 1) & 65535;
-            int index = grid.Rows.Add("数据点 " + (grid.Rows.Count + 1), area,
-                address.ToString(CultureInfo.InvariantCulture), "0");
+            while (used.Contains(start)) start = (start + 1) % capacity;
+            word = withBit ? start / 16 : start;
+            bit = withBit ? start % 16 : 0;
+            int initial = 0;
+            if (activeProtocol == Fins)
+            {
+                foreach (DataGridViewRow row in grid.Rows)
+                {
+                    int otherWord, otherBit, value;
+                    bool otherIsBit = Cell(row, 4) == Alarm;
+                    if (otherIsBit == withBit || Cell(row, 1) != area ||
+                        !ParseAddress(Cell(row, 2), otherIsBit, out otherWord, out otherBit) || otherWord != word) continue;
+                    if (otherIsBit && Cell(row, 3) == "True") initial |= 1 << otherBit;
+                    else if (!otherIsBit && Int32.TryParse(Cell(row, 3), out value)) initial = (value >> bit) & 1;
+                }
+            }
+            int index = AppendRow(new[] { (alarm ? "报警点 " : "数据点 ") + (grid.Rows.Count + 1), area,
+                AddressText(word, bit, withBit), alarm ? (initial != 0).ToString() : initial.ToString(CultureInfo.InvariantCulture),
+                alarm ? Alarm : Normal });
             grid.CurrentCell = grid.Rows[index].Cells[0];
             grid.Focus();
             grid.BeginEdit(true);
@@ -532,23 +633,33 @@ namespace FieldSim
             if (!IsIPv4(bindIP)) { error.Text = "请输入有效的 IPv4 地址，例如 192.168.1.10。"; ip.Focus(); return; }
             if (!ValidateBinding(IPAddress.Parse(bindIP))) return;
             List<PointConfig> points = new List<PointConfig>();
-            HashSet<string> addresses = new HashSet<string>();
             var areas = (List<KeyValuePair<string, string>>)areaColumn.DataSource;
             foreach (DataGridViewRow row in grid.Rows)
             {
                 string pointName = Cell(row, 0).Trim(), area = Cell(row, 1);
                 if (pointName.Length == 0) { PointError(row, 0, "缺少点位名称。"); return; }
                 if (!areas.Exists(a => a.Key == area)) { PointError(row, 1, "需要选择存储区。"); return; }
-                int address, value;
-                if (!Int32.TryParse(Cell(row, 2).Trim(), NumberStyles.None, CultureInfo.InvariantCulture,
-                    out address) || address > 65535) { PointError(row, 2, "的地址须为 0～65535 的整数。"); return; }
-                if (!addresses.Add(area + ":" + address.ToString(CultureInfo.InvariantCulture)))
-                { PointError(row, 2, "的存储区和地址与其他点位重复。"); return; }
+                string type = Cell(row, 4);
+                if (type != Alarm && type != Normal) { PointError(row, 4, "需要选择点位类型。"); return; }
+                bool alarm = type == Alarm;
+                bool withBit = alarm && activeProtocol == Fins;
+                int address, bit, value;
+                if (!ParseAddress(Cell(row, 2), withBit, out address, out bit))
+                { PointError(row, 2, withBit ? "的地址须为“字.位”，字为 0～65535，位为 0～15。" : "的地址须为 0～65535 的整数。"); return; }
                 int limit = area == "COIL" || area == "DI" ? 1 : 65535;
-                if (!Int32.TryParse(Cell(row, 3).Trim(), NumberStyles.None, CultureInfo.InvariantCulture,
+                if (alarm)
+                {
+                    bool enabled;
+                    if (!Boolean.TryParse(Cell(row, 3), out enabled)) { PointError(row, 3, "需要选择 True 或 False。"); return; }
+                    value = enabled ? 1 : 0;
+                }
+                else if (!Int32.TryParse(Cell(row, 3).Trim(), NumberStyles.None, CultureInfo.InvariantCulture,
                     out value) || value > limit) { PointError(row, 3, "的初始值须为 0～" + limit + " 的整数。"); return; }
-                points.Add(new PointConfig { Name = pointName, Area = area, Address = address, Value = value });
+                points.Add(new PointConfig { Name = pointName, Area = area, Address = address, Bit = bit,
+                    IsAlarm = alarm, Value = value });
             }
+            try { ConfigStore.ValidatePoints(activeProtocol, points); }
+            catch (System.IO.InvalidDataException ex) { error.Text = ex.Message; return; }
             LanNetwork selected = adapter.SelectedItem as LanNetwork;
             bool offline = ReferenceEquals(adapter.SelectedItem, offlineEntry);
             Result = new DeviceConfig { Id = id, Name = name, Protocol = activeProtocol, BindIP = bindIP,

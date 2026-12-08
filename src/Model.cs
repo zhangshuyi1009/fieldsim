@@ -12,6 +12,8 @@ namespace FieldSim
     {
         public string Name, Area;
         public int Address, Value;
+        public bool IsAlarm;
+        public int Bit;
         public PointConfig() { }
         public PointConfig(string name, string area, int address, int value)
         {
@@ -44,10 +46,12 @@ namespace FieldSim
                 pump.Points.Add(new PointConfig("频率设定（0.1 Hz）", "HR", 1, 500));
                 pump.Points.Add(new PointConfig("水泵启停", "COIL", 0, 0));
                 pump.Points.Add(new PointConfig("运行反馈", "DI", 0, 1));
+                pump.Points.Add(new PointConfig("水泵过载报警", "COIL", 1, 0) { IsAlarm = true });
                 var line = new DeviceConfig { Name = "输送线控制柜", Protocol = "FINS/TCP", Port = 9600 };
                 line.Points.Add(new PointConfig("累计工件数", "DM", 100, 128));
                 line.Points.Add(new PointConfig("速度设定", "DM", 101, 60));
                 line.Points.Add(new PointConfig("运行状态字", "CIO", 0, 1));
+                line.Points.Add(new PointConfig("输送线堵料报警", "DM", 102, 0) { IsAlarm = true, Bit = 3 });
                 var initial = new List<DeviceConfig> { pump, line };
                 Save(initial);
                 return initial;
@@ -72,12 +76,47 @@ namespace FieldSim
                     || (!String.IsNullOrEmpty(d.AdapterId) && (!Guid.TryParse(d.AdapterId,out adapter) || d.PrefixLength<0 || d.PrefixLength>32))
                     || d.Port < 1 || d.Port > 65535 || d.UnitId < 0 || d.UnitId > 255 || d.FinsNode < 1 || d.FinsNode > 254 || d.Points == null)
                     throw new InvalidDataException("设备配置无效，请检查名称、IPv4、端口及节点编号。");
-                var seen = new HashSet<string>();
-                var areas = d.Protocol == "Modbus TCP" ? new[] { "COIL", "DI", "HR", "IR" } : new[] { "DM", "CIO", "WR", "HRF", "AR" };
-                foreach (var p in d.Points)
-                    if (p == null || !areas.Contains(p.Area) || String.IsNullOrWhiteSpace(p.Name) || p.Address < 0 || p.Address > 65535
-                        || p.Value < 0 || p.Value > ((p.Area == "DI" || p.Area == "COIL") ? 1 : 65535) || !seen.Add(p.Area + "/" + p.Address))
-                        throw new InvalidDataException("数据点的名称、区域、地址或初值无效，或存在重复地址。");
+                ValidatePoints(d.Protocol, d.Points);
+            }
+        }
+
+        internal static void ValidatePoints(string protocol, IEnumerable<PointConfig> points)
+        {
+            if (protocol != "Modbus TCP" && protocol != "FINS/TCP") throw new InvalidDataException("未知设备协议。");
+            if (points == null) throw new InvalidDataException("点位列表无效。");
+            bool modbus = protocol == "Modbus TCP";
+            var areas = modbus ? new[] { "COIL", "DI", "HR", "IR" } : new[] { "DM", "CIO", "WR", "HRF", "AR" };
+            var whole = new Dictionary<string, PointConfig>();
+            var bits = new HashSet<string>();
+            var alarms = new List<PointConfig>();
+            foreach (var p in points)
+            {
+                if (p == null || String.IsNullOrWhiteSpace(p.Name)) throw new InvalidDataException("请填写点位名称。");
+                if (!areas.Contains(p.Area) || p.Address < 0 || p.Address > 65535)
+                    throw new InvalidDataException(p.Name + " 的数据区或地址无效。");
+                bool flag = p.IsAlarm || p.Area == "DI" || p.Area == "COIL";
+                if (p.Value < 0 || p.Value > (flag ? 1 : 65535))
+                    throw new InvalidDataException(p.Name + (flag ? " 的初值须为 0 或 1。" : " 的初值须在 0 至 65535 之间。"));
+                if (p.IsAlarm && modbus && p.Area != "COIL") throw new InvalidDataException("Modbus 报警标志须使用线圈。");
+                bool wordBit = p.IsAlarm && !modbus;
+                if (p.Bit < 0 || p.Bit > (wordBit ? 15 : 0)) throw new InvalidDataException(p.Name + " 的位号无效。");
+                string key = p.Area + "/" + p.Address;
+                if (wordBit)
+                {
+                    if (!bits.Add(key + "." + p.Bit)) throw new InvalidDataException(p.Name + " 的报警位地址重复。");
+                    alarms.Add(p);
+                }
+                else
+                {
+                    if (whole.ContainsKey(key)) throw new InvalidDataException(p.Name + " 的数据地址重复。");
+                    whole.Add(key, p);
+                }
+            }
+            foreach (var alarm in alarms)
+            {
+                PointConfig word;
+                if (whole.TryGetValue(alarm.Area + "/" + alarm.Address, out word) && ((word.Value >> alarm.Bit) & 1) != alarm.Value)
+                    throw new InvalidDataException(alarm.Name + " 的初值与「" + word.Name + "」的第 " + alarm.Bit + " 位不一致。");
             }
         }
 
@@ -105,12 +144,34 @@ namespace FieldSim
         readonly Dictionary<string, Dictionary<int, ushort>> memory = new Dictionary<string, Dictionary<int, ushort>>();
         internal DeviceMemory(DeviceConfig cfg)
         {
+            ConfigStore.ValidatePoints(cfg.Protocol, cfg.Points);
             foreach (var p in cfg.Points)
             {
                 Dictionary<int, ushort> area;
                 if (!memory.TryGetValue(p.Area, out area)) memory[p.Area] = area = new Dictionary<int, ushort>();
-                area.Add(p.Address, (ushort)p.Value);
+                if (p.IsAlarm && cfg.Protocol == "FINS/TCP")
+                {
+                    ushort previous;
+                    area.TryGetValue(p.Address, out previous);
+                    area[p.Address] = (ushort)(previous | (p.Value << p.Bit));
+                }
+                else area[p.Address] = (ushort)p.Value;
             }
+        }
+        public bool TryReadPoint(PointConfig point, out ushort value)
+        {
+            value = 0;
+            ushort[] words;
+            if (point == null || !TryRead(point.Area, point.Address, 1, out words)) return false;
+            value = point.IsAlarm && point.Area != "COIL" ? (ushort)((words[0] >> point.Bit) & 1) : words[0];
+            return true;
+        }
+        public bool TryWritePoint(PointConfig point, ushort value)
+        {
+            if (point == null || (point.IsAlarm && value > 1)) return false;
+            if (point.IsAlarm && point.Area != "COIL")
+                return TryWriteBits(point.Area, point.Address, point.Bit, new[] { value != 0 });
+            return TryWrite(point.Area, point.Address, new[] { value });
         }
         bool Resolve(string area, int start, int count, out Dictionary<int, ushort> data)
         {

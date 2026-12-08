@@ -16,7 +16,7 @@ namespace FieldSim
         readonly Panel rail = new Panel(), desk = new Panel();
         readonly RailButton[] nav = { new RailButton("设备总览","devices"),new RailButton("数据监视","monitor"),new RailButton("通信日志","logs") };
         readonly Label heading=Palette.Label("",21,Palette.Ink,true), sub=Palette.Label("",10.5f,Palette.Muted);
-        readonly Label railFoot=Palette.Label("FieldSim    /    v1.1",10,Color.FromArgb(193,213,216));
+        readonly Label railFoot=Palette.Label("FieldSim    /    v1.2",10,Color.FromArgb(193,213,216));
         readonly Panel[] pages = { new Panel(),new Panel(),new Panel() };
         readonly FlatAction create=Primary("添加设备","plus");
         readonly Metric[] metrics = { new Metric("设备总数","devices",Palette.Teal,Palette.Mint),
@@ -151,9 +151,12 @@ namespace FieldSim
             picker.DropDownStyle=ComboBoxStyle.DropDownList; picker.Font=Palette.Font(11);
             picker.SelectedIndexChanged+=delegate { LoadPoints(); };
             pointCard.Controls.AddRange(new Control[]{pointsTitle,setValue,points,emptyPoints});
-            points.Col("point","点位名称",160); points.Col("area","数据区",79); points.Col("addr","地址偏移",83);
-            points.Col("initial","配置初值",83); points.Col("live","当前值",84);
+            points.Col("point","点位名称",155); points.Col("area","数据区",61); points.Col("addr","地址",65);
+            points.Col("initial","配置初值",78); points.Col("live","当前值",115);
+            points.Col("type","类型",85); points.Columns["type"].DisplayIndex=1;
             points.Columns[4].DefaultCellStyle.Font=Palette.Font(11,true); points.Columns[4].DefaultCellStyle.ForeColor=Palette.Teal;
+            points.CellFormatting+=FormatAlarm;
+            points.CurrentCellChanged+=delegate { UpdateWriteAction(); };
             setValue.Click+=delegate { WriteValue(); };
             points.CellDoubleClick+=delegate(object s,DataGridViewCellEventArgs e){if(e.RowIndex>=0) WriteValue();};
         }
@@ -233,13 +236,34 @@ namespace FieldSim
             points.Rows.Clear(); var host=MonitorHost();
             if(host!=null) foreach(var pt in host.Config.Points)
             {
-                int i=points.Rows.Add(pt.Name,AreaName(pt.Area),pt.Address,pt.Value,pt.Value);points.Rows[i].Tag=pt;
+                object initial=pt.IsAlarm?(object)(pt.Value!=0):pt.Value;
+                int i=points.Rows.Add(pt.Name,AreaName(pt.Area),PointAddress(pt),initial,initial,pt.IsAlarm?"报警 BOOL":"普通点");
+                points.Rows[i].Tag=pt;
             }
+            UpdateWriteAction();
             setValue.Enabled=points.Rows.Count>0; emptyPoints.Visible=points.Rows.Count==0;
             emptyPoints.Text=host==null?"先在设备总览中添加一台设备。":"此设备尚未配置数据点。"; emptyPoints.BringToFront();
             if(page==1) RefreshLive();
         }
         static string AreaName(string area) { return area=="HRF"?"HR":area; }
+        void UpdateWriteAction()
+        {
+            var selected=points.CurrentRow==null?null:points.CurrentRow.Tag as PointConfig;
+            setValue.Text=selected!=null && selected.IsAlarm?"写入 BOOL":"修改数值";
+        }
+        static string PointAddress(PointConfig pt)
+        {
+            return pt.IsAlarm && pt.Area!="COIL"?pt.Address+"."+pt.Bit.ToString("D2"):pt.Address.ToString();
+        }
+        static void FormatAlarm(object sender,DataGridViewCellFormattingEventArgs e)
+        {
+            if(e.RowIndex<0 || e.ColumnIndex!=4 || !(e.Value is bool)) return;
+            bool active=(bool)e.Value;
+            e.Value=active?"True · 报警":"False · 正常";
+            var ink=active?Color.FromArgb(172,54,42):Palette.Teal;
+            e.CellStyle.ForeColor=ink; e.CellStyle.SelectionForeColor=ink;
+            e.FormattingApplied=true;
+        }
         void RefreshLive()
         {
             if(!ready) return;
@@ -270,8 +294,9 @@ namespace FieldSim
                 if(h==null) return;
                 foreach(DataGridViewRow row in points.Rows)
                 {
-                    var pt=(PointConfig)row.Tag; ushort[] val;
-                    if(h.Memory.TryRead(pt.Area,pt.Address,1,out val) && Convert.ToInt32(row.Cells[4].Value)!=val[0]) row.Cells[4].Value=(int)val[0];
+                    var pt=(PointConfig)row.Tag; ushort val;
+                    if(h.Memory.TryReadPoint(pt,out val) && Convert.ToInt32(row.Cells[4].Value)!=val)
+                        row.Cells[4].Value=pt.IsAlarm?(object)(val!=0):(int)val;
                 }
             }
             else
@@ -345,21 +370,39 @@ namespace FieldSim
         void WriteValue()
         {
             var h=MonitorHost(); if(h==null || points.CurrentRow==null) return;
-            var pt=(PointConfig)points.CurrentRow.Tag; ushort[] values; if(!h.Memory.TryRead(pt.Area,pt.Address,1,out values))return;
-            using(var dlg=new Form{Text="修改实时数值",Font=Font,AutoScaleMode=AutoScaleMode.None,ClientSize=new Size(Palette.Px(365),Palette.Px(170)),StartPosition=FormStartPosition.CenterParent,
+            var pt=(PointConfig)points.CurrentRow.Tag; ushort value; if(!h.Memory.TryReadPoint(pt,out value))return;
+            using(var dlg=new Form{Text=pt.IsAlarm?"写入报警 BOOL":"修改实时数值",Font=Font,AutoScaleMode=AutoScaleMode.None,ClientSize=new Size(Palette.Px(365),Palette.Px(170)),StartPosition=FormStartPosition.CenterParent,
                 FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,BackColor=Color.White})
             {
-                var label=Palette.Label(pt.Name+"    ·    "+AreaName(pt.Area)+" "+pt.Address,10,Palette.Ink,true);
+                var address=AreaName(pt.Area)+" "+PointAddress(pt);
+                var label=Palette.Label(pt.Name+"    ·    "+address,10.5f,Palette.Ink,true);
                 Place(label,18,12,330,34);
-                var num=new NumericUpDown {Minimum=0,Maximum=(pt.Area=="COIL"||pt.Area=="DI")?1:65535, Value=values[0],Font=Palette.Font(12)};
-                Place(num,20,55,324,36);var ok=Primary("写入",null);ok.DialogResult=DialogResult.OK;Place(ok,254,114,90,35);
+                Func<ushort> selectedValue;
+                if(pt.IsAlarm)
+                {
+                    var clear=new RadioButton { Text="False · 正常", Checked=value==0, AutoSize=false, ForeColor=Palette.Ink };
+                    var active=new RadioButton { Text="True · 报警", Checked=value!=0, AutoSize=false, ForeColor=Palette.Ink };
+                    Place(clear,22,54,150,36); Place(active,184,54,150,36);
+                    dlg.Controls.AddRange(new Control[]{clear,active});
+                    dlg.Shown+=delegate { if(active.Checked) active.Focus(); else clear.Focus(); };
+                    selectedValue=delegate {return (ushort)(active.Checked?1:0);};
+                }
+                else
+                {
+                    var num=new NumericUpDown {Minimum=0,Maximum=(pt.Area=="COIL"||pt.Area=="DI")?1:65535, Value=value,Font=Palette.Font(12)};
+                    Place(num,20,55,324,36); dlg.Controls.Add(num);
+                    dlg.Shown+=delegate {num.Focus();num.Select(0,num.Text.Length);};
+                    selectedValue=delegate {return (ushort)num.Value;};
+                }
+                var ok=Primary("写入",null);ok.DialogResult=DialogResult.OK;Place(ok,254,114,90,35);
                 var cancel=Secondary("取消");cancel.DialogResult=DialogResult.Cancel;Place(cancel,156,114,86,35);
-                dlg.Controls.AddRange(new Control[]{label,num,ok,cancel});dlg.AcceptButton=ok;dlg.CancelButton=cancel;
-                dlg.Shown+=delegate {num.Focus();num.Select(0,num.Text.Length);};
+                dlg.Controls.AddRange(new Control[]{label,ok,cancel});dlg.AcceptButton=ok;dlg.CancelButton=cancel;
                 if(dlg.ShowDialog(this)==DialogResult.OK)
                 {
-                    h.Memory.TryWrite(pt.Area,pt.Address,new ushort[]{(ushort)num.Value});
-                    journal.Add(h.Config.Name,"仿真","本机写入 "+AreaName(pt.Area)+" "+pt.Address+" = "+num.Value); RefreshLive();
+                    ushort next=selectedValue();
+                    if(!h.Memory.TryWritePoint(pt,next)) { Info("请检查点位地址和数据类型。","写入失败");return; }
+                    string display=pt.IsAlarm?(next!=0).ToString():next.ToString();
+                    journal.Add(h.Config.Name,"仿真","本机写入 "+address+" = "+display); RefreshLive();
                 }
             }
         }
