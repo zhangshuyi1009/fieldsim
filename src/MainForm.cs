@@ -16,11 +16,12 @@ namespace FieldSim
         readonly Panel rail = new Panel(), desk = new Panel();
         readonly RailButton[] nav = { new RailButton("设备总览","devices"),new RailButton("数据监视","monitor"),new RailButton("通信日志","logs") };
         readonly Label heading=Palette.Label("",21,Palette.Ink,true), sub=Palette.Label("",10.5f,Palette.Muted);
-        readonly Label railFoot=Palette.Label("FieldSim    /    v1.4",10,Color.FromArgb(193,213,216));
+        readonly Label railFoot=Palette.Label("FieldSim    /    v1.5",10,Color.FromArgb(193,213,216));
         readonly FlatAction lastFault=new FlatAction("查看最近错误",Color.FromArgb(255,234,224),Color.FromArgb(130,49,26),Color.Transparent,null);
         readonly ToolTip errorTip=new ToolTip {AutoPopDelay=20000};
         LogEntry shownError;
         readonly Panel[] pages = { new Panel(),new Panel(),new Panel() };
+        readonly FlatAction import=Secondary("批量导入");
         readonly FlatAction create=Primary("添加设备","plus");
         readonly Metric[] metrics = { new Metric("设备总数","devices",Palette.Teal,Palette.Mint),
             new Metric("运行中","monitor",Color.FromArgb(44,109,165),Color.FromArgb(232,241,251)),
@@ -53,8 +54,9 @@ namespace FieldSim
             rail.Controls.Add(lastFault); lastFault.Visible=false;
             lastFault.Click+=delegate {ShowEvent(journal.LastError);};
             desk.BackColor=Palette.Paper; Controls.Add(desk);
-            desk.Controls.AddRange(new Control[]{heading,sub,create});
+            desk.Controls.AddRange(new Control[]{heading,sub,create,import});
             foreach(var p in pages) { p.BackColor=Palette.Paper; desk.Controls.Add(p); }
+            import.Click+=delegate { ImportDevices(); };
             create.Click+=delegate { Edit(null); };
             BuildOverview(); BuildMonitor(); BuildLog();
             journal.Add("工作台","系统","已载入 " + hosts.Count + " 台设备");
@@ -197,8 +199,8 @@ namespace FieldSim
             for(int i=0;i<nav.Length;i++) Place(nav[i],12,144+49*i,rw-24,42);
             Place(railFoot,22,height-49,rw-27,32); Place(lastFault,12,height-108,rw-24,38); rail.Invalidate();
             int w=width-rw-2*pad, h=height-122;
-            Place(heading,pad,16,w-150,50); Place(sub,pad+2,66,w-128,26);
-            Place(create,pad+w-118,30,118,42);
+            Place(heading,pad,16,w-252,50); Place(sub,pad+2,66,w-2,26);
+            Place(import,pad+w-240,22,110,42); Place(create,pad+w-118,22,118,42);
             foreach(var p in pages) Place(p,pad,102,w,h);
             int gap=12, m=(w-gap*2)/3;
             for(int i=0;i<metrics.Length;i++) Place(metrics[i], i*(m+gap),0,i==2?w-2*(m+gap):m,94);
@@ -220,7 +222,7 @@ namespace FieldSim
             page=dest;
             string[] titles={"设备总览","数据监视","通信日志"};
             string[] descriptions={"管理仿真设备、监听端口与连接状态。","查看设备点位的实时值，或手动写入仿真数据。","保留最近 500 条记录。双击一行或按 Enter 查看、复制完整详情。"};
-            heading.Text=titles[dest]; sub.Text=descriptions[dest]; create.Visible=dest==0;
+            heading.Text=titles[dest]; sub.Text=descriptions[dest]; import.Visible=create.Visible=dest==0;
             for(int i=0;i<pages.Length;i++){pages[i].Visible=i==dest;nav[i].Active=i==dest;nav[i].Invalidate();}
             RefreshLive();
         }
@@ -261,7 +263,7 @@ namespace FieldSim
             var selected=points.CurrentRow==null?null:points.CurrentRow.Tag as PointConfig;
             setValue.Text=selected!=null && selected.IsAlarm?"写入 BOOL":"修改数值";
         }
-        static string PointAddress(PointConfig pt)
+        internal static string PointAddress(PointConfig pt)
         {
             if(pt.Area=="ITEM") return pt.Name;
             if(S7Memory.IsDB(pt.Area) || pt.Area=="M" || pt.Area=="I" || pt.Area=="Q") return S7Memory.Address(pt);
@@ -371,6 +373,43 @@ namespace FieldSim
                 journal.Add(d.Name,"配置",i<0?"已创建设备":"配置已保存，数据点已加载初值"); ReloadDevices(d.Id);
             }
         }
+        void ImportDevices()
+        {
+            var unavailable=new HashSet<DeviceConfig>(hosts.Where(h=>h.Running || transitions.ContainsKey(h)).Select(h=>h.Config));
+            using(var dialog=new ImportDialog(hosts.Select(h=>h.Config).ToList(),unavailable))
+                if(dialog.ShowDialog(this)==DialogResult.OK)ApplyImport(dialog.Batch);
+        }
+
+        internal void ApplyImport(BatchImport batch)
+        {
+            if(batch==null || batch.Errors.Count!=0 || !batch.Changes.Any())return;
+            var next=new List<DeviceHost>(hosts);
+            var positions=hosts.Select((h,i)=>new {h.Config,Index=i}).ToDictionary(x=>x.Config,x=>x.Index);
+            foreach(var device in batch.Changes)
+            {
+                var replacement=new DeviceHost(device.Config,journal);
+                if(device.Original==null){next.Add(replacement);continue;}
+                int index=positions[device.Original];
+                var old=hosts[index];
+                if(old.Running || transitions.ContainsKey(old))
+                {
+                    Info(old.Config.Name+" 正在运行，请停止后重试。","未导入");
+                    return;
+                }
+                foreach(var point in old.Config.Points)
+                {
+                    ushort value;
+                    if(old.Memory.TryReadPoint(point,out value))replacement.Memory.TryWritePoint(point,value);
+                }
+                next[index]=replacement;
+            }
+            if(!Save(next.Select(h=>h.Config).ToList()))return;
+            hosts.Clear();
+            hosts.AddRange(next);
+            journal.Add("工作台","配置","批量导入完成。"+batch.Summary);
+            ReloadDevices(batch.Changes.First().Config.Id);
+        }
+
         void RemoveDevice()
         {
             var h=SelectedHost(); if(h==null) return;

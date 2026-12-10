@@ -26,10 +26,17 @@ namespace FieldSim
         public string Id = Guid.NewGuid().ToString("N"), Name = "", Protocol = "Modbus TCP", BindIP = "127.0.0.1";
         public int Port = 502, UnitId = 1, FinsNode = 10, S7Slot = 2;
         internal string Endpoint { get { return Protocol == OpcDevice.Protocol ? OpcDevice.ProgId(Id) : BindIP + ":" + Port; } }
+        public string AddressGroup = "";
         public bool OpcCatalogEnabled;
         public string AdapterId = "";
         public int PrefixLength;
         public List<PointConfig> Points = new List<PointConfig>();
+        internal DeviceConfig CopyForImport()
+        {
+            var copy=(DeviceConfig)MemberwiseClone();
+            copy.Points=new List<PointConfig>(Points);
+            return copy;
+        }
         public override string ToString() { return Name; }
     }
 
@@ -58,8 +65,16 @@ namespace FieldSim
                 Save(initial);
                 return initial;
             }
+            return ReadFile(FileName);
+        }
+
+        internal static List<DeviceConfig> ReadFile(string path)
+        {
             List<DeviceConfig> devices;
-            using (var file = File.OpenRead(FileName))
+            var settings=new System.Xml.XmlReaderSettings {
+                DtdProcessing=System.Xml.DtdProcessing.Prohibit, XmlResolver=null
+            };
+            using (var file = System.Xml.XmlReader.Create(path,settings))
                 devices = (List<DeviceConfig>)Serializer.Deserialize(file);
             Validate(devices);
             return devices;

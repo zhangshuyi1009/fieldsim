@@ -733,6 +733,7 @@ namespace FieldSim
                 AdapterId = opc ? "" : selected == null ? (offline ? initialConfig.AdapterId : "") : selected.Id,
                 PrefixLength = opc ? 0 : selected == null ? (offline ? initialConfig.PrefixLength : 0) : selected.Prefix,
                 Port = (int)port.Value, UnitId = activeProtocol == Modbus ? (int)station.Value : 1,
+                AddressGroup = initialConfig != null && initialConfig.Protocol == activeProtocol ? initialConfig.AddressGroup : "",
                 OpcCatalogEnabled = opc && publishOpc.Checked,
                 S7Slot = activeProtocol == S7Memory.Protocol ? (int)station.Value : 2,
                 FinsNode = activeProtocol == Fins ? (int)station.Value : 1, Points = points };
